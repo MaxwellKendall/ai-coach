@@ -36,7 +36,7 @@ struct ProgramReorderTests {
         let squat = try #require(bySlug["back-squat"])
         let bench = try #require(bySlug["bench-press"])
         let deadlift = try #require(bySlug["deadlift"])
-        let row = try #require(bySlug["barbell-row"])
+        let row = try #require(bySlug["bent-over-barbell-row"])
 
         let items: [PlannedActivity] = [
             // Mon (offset 1): Squat + Row
@@ -118,7 +118,7 @@ struct ProgramReorderTests {
         let wedAfter = plan.items.filter { $0.kind == .workout && calendar.isDate($0.date, inSameDayAs: day(3)) }.sorted { $0.date < $1.date }
         #expect(monAfter.isEmpty)
         #expect(wedAfter.count == 2)
-        #expect(wedAfter.map(\.templateRef) == [templates["back-squat"]?.id, templates["barbell-row"]?.id])
+        #expect(wedAfter.map(\.templateRef) == [templates["back-squat"]?.id, templates["bent-over-barbell-row"]?.id])
         #expect(wedAfter.allSatisfy { $0.pinned })
 
         // Undo puts Squat + Row back on Mon and clears Wed
@@ -126,7 +126,7 @@ struct ProgramReorderTests {
         let monUndo = plan.items.filter { $0.kind == .workout && calendar.isDate($0.date, inSameDayAs: day(1)) }.sorted { $0.date < $1.date }
         let wedUndo = plan.items.filter { $0.kind == .workout && calendar.isDate($0.date, inSameDayAs: day(3)) }
         #expect(wedUndo.isEmpty)
-        #expect(monUndo.map(\.templateRef) == [templates["back-squat"]?.id, templates["barbell-row"]?.id])
+        #expect(monUndo.map(\.templateRef) == [templates["back-squat"]?.id, templates["bent-over-barbell-row"]?.id])
         #expect(monUndo.allSatisfy { !$0.pinned })
     }
 
@@ -209,7 +209,7 @@ struct ProgramReorderTests {
         let wed = plan.items.filter { $0.kind == .workout && calendar.isDate($0.date, inSameDayAs: day(3)) }.sorted { $0.date < $1.date }
         #expect(mon.count == 2)
         #expect(wed.count == 2)
-        #expect(wed.map(\.templateRef) == [templates["back-squat"]?.id, templates["barbell-row"]?.id])
+        #expect(wed.map(\.templateRef) == [templates["back-squat"]?.id, templates["bent-over-barbell-row"]?.id])
         #expect(Set(mon.map(\.id)).isDisjoint(with: Set(wed.map(\.id))))
 
         outcome.undo()
