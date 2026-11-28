@@ -162,8 +162,77 @@ struct TodaySnapshotTests {
     @Test func notSetUpAndNoData() {
         #expect(TodaySnapshot(setUp: false, plate: "blue", days: []).content(on: day(17), calendar: calendar).state == .notSetUp)
         #expect(TodaySnapshot.content(nil, on: day(17), calendar: calendar).state == .noData)
-        // A day the snapshot doesn't reach (the app hasn't opened in two weeks) is no data, not a rest day.
-        #expect(fortnight.content(on: day(29, hour: 9), calendar: calendar).state == .noData)
+        // A day before the snapshot starts (the clock went back) is no data.
+        #expect(fortnight.content(on: day(14, hour: 9), calendar: calendar).state == .noData)
+    }
+
+    // MARK: Past the snapshot's dense days (TKL-853)
+
+    /// The fortnight plus one workout 100 days after its Sunday (Tuesday Feb 23, 2027), held sparsely: the days between are rest.
+    private var fortnightAndLater: (snapshot: TodaySnapshot, later: Date) {
+        var snapshot = fortnight
+        let later = calendar.date(byAdding: .day, value: 100, to: day(15))!
+        snapshot.days.append(TodaySnapshot.Day(date: later, title: "Lower C", lifts: TodaySnapshot.lifts(session, name: name), minutes: 50))
+        return (snapshot, later)
+    }
+
+    @Test func aWorkoutMoreThan84DaysAfterTheWriteShowsAtItsMidnightWithoutTheApp() {
+        let (snapshot, later) = fortnightAndLater
+        #expect(calendar.dateComponents([.day], from: day(15), to: later).day! > TodaySnapshot.maxDays)
+        // That day is a workout, the day before is rest with it next, and the weeks between are rest, not no data.
+        #expect(snapshot.content(on: later.addingTimeInterval(6 * 3600), calendar: calendar).state == .workout)
+        #expect(snapshot.content(on: later, calendar: calendar).day?.title == "Lower C")
+        let before = calendar.date(byAdding: .day, value: -1, to: later)!
+        #expect(snapshot.content(on: before, calendar: calendar).state == .rest)
+        #expect(snapshot.content(on: before, calendar: calendar).next?.date == later)
+        #expect(snapshot.content(on: calendar.date(byAdding: .day, value: 40, to: day(15))!, calendar: calendar).state == .rest)
+        // The widget rebuilds its timeline from the same file each time one runs out: from the evening before, it has an
+        // entry at that day's midnight. Each timeline ends within the rolling window, so a reload always comes.
+        let evening = before.addingTimeInterval(21 * 3600)
+        #expect(snapshot.timeline(from: evening, calendar: calendar).contains(later))
+        var now = day(17, hour: 21)
+        var reloads = 0
+        while !snapshot.timeline(from: now, calendar: calendar).contains(later) {
+            let dates = snapshot.timeline(from: now, calendar: calendar)
+            #expect(dates.count == TodaySnapshot.timelineDays + 1)
+            now = dates.last!
+            reloads += 1
+        }
+        #expect(reloads == 3)
+    }
+
+    @Test func afterTheFinalPlannedWeekEveryDayIsRest() {
+        // The fortnight's plan ends Saturday Nov 28. Sunday the 29th and every day after: rest, nothing next, a week of
+        // rest dots around today. The widget keeps rolling over (it doesn't run out of entries).
+        let sunday = fortnight.content(on: day(29, hour: 9), calendar: calendar)
+        #expect(sunday.state == .rest)
+        #expect(sunday.next == nil)
+        #expect(sunday.week.map(\.kind) == [.today, .rest, .rest, .rest, .rest, .rest, .rest])
+        #expect(sunday.doneThisWeek == 0 && sunday.plannedThisWeek == 0)
+        let march = calendar.date(from: DateComponents(year: 2027, month: 3, day: 3, hour: 9))!
+        #expect(fortnight.content(on: march, calendar: calendar).state == .rest)
+        let dates = fortnight.timeline(from: day(28, hour: 22), calendar: calendar)
+        #expect(dates[1] == day(29))
+        #expect(dates.count == TodaySnapshot.timelineDays + 1)
+        #expect(fortnight.timeline(from: march, calendar: calendar).count == TodaySnapshot.timelineDays + 1)
+        // After the last planned workout of a longer plan, the same.
+        let (snapshot, later) = fortnightAndLater
+        let after = calendar.date(byAdding: .day, value: 1, to: later)!
+        #expect(snapshot.content(on: after, calendar: calendar).state == .rest)
+        #expect(snapshot.content(on: after, calendar: calendar).next == nil)
+    }
+
+    @Test func pastWhatATruncatedSnapshotHoldsIsNoData() {
+        // A plan longer than the snapshot holds: it says how far it speaks for, and after that day the widget has no data
+        // (more is planned, it just isn't in the file) and stops adding entries.
+        var snapshot = fortnight
+        snapshot.through = day(28)
+        #expect(snapshot.content(on: day(28, hour: 9), calendar: calendar).state == .rest)
+        #expect(snapshot.content(on: day(29, hour: 9), calendar: calendar).state == .noData)
+        #expect(snapshot.timeline(from: day(27, hour: 22), calendar: calendar).last == day(29))
+        #expect(snapshot.timeline(from: day(30), calendar: calendar) == [day(30)])
+        let data = try! TodaySnapshot.encoder.encode(snapshot)
+        #expect(try! TodaySnapshot.decoder.decode(TodaySnapshot.self, from: data) == snapshot)
     }
 
     @Test func theTimelineRollsOverAtEachMidnightWithoutTheApp() {
@@ -172,7 +241,8 @@ struct TodaySnapshotTests {
         #expect(dates.first == day(17, hour: 21, minute: 30))
         #expect(dates[1] == day(18))
         #expect(dates[2] == day(19))
-        #expect(dates.last == day(29))
+        #expect(dates.count == TodaySnapshot.timelineDays + 1)
+        #expect(dates.contains(day(29)), "the day after the last one held: rest, not the end of the timeline")
         // The new week's dots, a week on, from the same snapshot.
         let monday = snapshot.content(on: day(23), calendar: calendar)
         #expect(monday.state == .workout)
@@ -235,6 +305,41 @@ struct TodayWidgetTests {
         let monday = calendar.date(byAdding: .day, value: 2, to: calendar.startOfDay(for: saturday))!
         #expect(snapshot.content(on: monday, calendar: calendar).state == .rest)
         #expect(snapshot.content(on: monday, calendar: calendar).next?.date == later)
+    }
+
+    @Test func aPlannedWorkoutMonthsAheadIsInTheSnapshot() throws {
+        // TKL-853: the app writes today; the next workout is 100 days later, past the 84-day dense window.
+        let calendar = Calendar.current
+        let context = ModelContext(try AppSchema.container(inMemory: true))
+        let squat = Template(kind: .exercise, name: "Back Squat", slug: "back-squat", attributes: [])
+        context.insert(squat)
+        let now = calendar.startOfDay(for: .now).addingTimeInterval(12 * 3600)
+        let later = calendar.date(byAdding: .day, value: 100, to: calendar.startOfDay(for: now))!
+        let tooFar = calendar.date(byAdding: .day, value: 120, to: calendar.startOfDay(for: now))!
+        for date in [now, later, tooFar] {
+            context.insert(PlannedActivity(kind: .workout, date: date.addingTimeInterval(7 * 3600), slot: "Lower A", templateRef: squat.id,
+                                           targets: [AICoach.Measurement(metric: "sets", value: 3, unit: "sets"), AICoach.Measurement(metric: "reps", value: 5, unit: "reps")]))
+        }
+        try context.save()
+
+        let snapshot = try TodayWidget.snapshot(context, now: now, calendar: calendar)
+        #expect(snapshot.through == nil, "the whole plan fits")
+        #expect(snapshot.days.count < TodaySnapshot.maxDays + 3, "past the dense window only the workout days are held")
+        #expect(snapshot.content(on: later.addingTimeInterval(9 * 3600), calendar: calendar).state == .workout)
+        #expect(snapshot.content(on: later.addingTimeInterval(9 * 3600), calendar: calendar).day?.lifts.first?.dose == "3×5")
+        #expect(snapshot.content(on: calendar.date(byAdding: .day, value: -1, to: later)!, calendar: calendar).next?.date == later)
+        #expect(snapshot.content(on: calendar.date(byAdding: .day, value: 1, to: tooFar)!, calendar: calendar).state == .rest)
+
+        // A plan running past what the snapshot holds marks where it stops.
+        let beyond = calendar.date(byAdding: .day, value: TodaySnapshot.aheadDays + 30, to: calendar.startOfDay(for: now))!
+        context.insert(PlannedActivity(kind: .workout, date: beyond.addingTimeInterval(7 * 3600), slot: "Lower A", templateRef: squat.id,
+                                       targets: [AICoach.Measurement(metric: "sets", value: 3, unit: "sets")]))
+        try context.save()
+        let truncated = try TodayWidget.snapshot(context, now: now, calendar: calendar)
+        let through = try #require(truncated.through)
+        #expect(through < beyond)
+        #expect(truncated.days.allSatisfy { $0.date <= through })
+        #expect(truncated.content(on: beyond, calendar: calendar).state == .noData)
     }
 
     @Test func anEmptyStoreIsNotSetUp() throws {

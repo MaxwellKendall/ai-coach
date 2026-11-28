@@ -1,9 +1,11 @@
 import Foundation
 
 /// TKL-802 (the approved prototype on TKL-800, https://claude.ai/artifact/56LL6q28Kw1gdbeYr2BUpe): what the "today's
-/// workout" widget knows, written by the app to the App Group whenever the plan or a log changes. It holds this week,
-/// next week and every later week the plan reaches (up to 12 weeks), so the widget can roll over at midnight to the next
-/// day, and to the next week's dots, without the app opening. Foundation only: the widget extension compiles this file too.
+/// workout" widget knows, written by the app to the App Group whenever the plan or a log changes. It holds every day of
+/// this week, next week and the planned weeks after (up to 12 weeks), then each planned workout up to a year out
+/// (TKL-853), so the widget can roll over at midnight to the next day, and to the next week's dots, without the app
+/// opening. Any day after the last one held is a rest day: nothing more is planned. Foundation only: the widget
+/// extension compiles this file too.
 struct TodaySnapshot: Codable, Equatable, Sendable {
     static let appGroup = "group.com.maxwellkendall.aicoach"
     static let fileName = "today.json"
@@ -12,8 +14,12 @@ struct TodaySnapshot: Codable, Equatable, Sendable {
     var setUp: Bool
     /// The chosen plate's raw value (Plate in App/Theme.swift).
     var plate: String
-    /// Consecutive days, each at the start of its day.
+    /// Days in order, each at the start of its day: every day of the dense window (`horizon`), then only the workout
+    /// days after it. A day missing between or after them is a rest day.
     var days: [Day]
+    /// The last day this snapshot speaks for, set only when the plan runs past what it holds (`aheadDays`): after it the
+    /// widget shows no data, since more is planned than the file says. nil: it holds the whole plan.
+    var through: Date?
 
     struct Lift: Codable, Equatable, Sendable {
         var name: String
@@ -54,9 +60,13 @@ struct TodaySnapshot: Codable, Equatable, Sendable {
 
     // MARK: How far ahead
 
-    /// The fewest days a snapshot holds (this week and next) and the most (12 weeks, a whole block of a program).
+    /// The fewest days a snapshot holds day by day (this week and next) and the most (12 weeks, a whole block of a program).
     static let minDays = 14
     static let maxDays = 84
+    /// How far from the week's Sunday the snapshot holds planned workouts, sparsely, past the dense window (TKL-853).
+    static let aheadDays = 366
+    /// The midnights in one widget timeline. When it runs out the widget asks for another, built from the same file.
+    static let timelineDays = 28
 
     /// How many days, from the week's Sunday, the snapshot holds: through the Saturday of the week of the last planned
     /// workout, so the widget keeps rolling over while the app stays closed, within `minDays...maxDays`.
@@ -96,7 +106,11 @@ struct TodaySnapshot: Codable, Equatable, Sendable {
     func content(on date: Date, calendar: Calendar = .current) -> Content {
         guard setUp else { return Content(state: .notSetUp) }
         let start = calendar.startOfDay(for: date)
-        guard let day = days.first(where: { calendar.isDate($0.date, inSameDayAs: start) }) else { return Content(state: .noData) }
+        // Before the first day held (the clock went back), or past the day a truncated snapshot speaks for: no data.
+        guard let first = days.first, start >= calendar.startOfDay(for: first.date) else { return Content(state: .noData) }
+        if let through, start > calendar.startOfDay(for: through) { return Content(state: .noData) }
+        // A day not held is a rest day: between sparse workouts, or after the plan's last one (TKL-853).
+        let day = days.first(where: { calendar.isDate($0.date, inSameDayAs: start) }) ?? Day(date: start)
         let state: State = day.done != nil ? .done : day.isWorkout ? .workout : .rest
         let next = days.first { $0.date > start && $0.isWorkout && $0.done == nil }
         let sunday = calendar.date(byAdding: .day, value: 1 - calendar.component(.weekday, from: start), to: start)!
@@ -114,13 +128,15 @@ struct TodaySnapshot: Codable, Equatable, Sendable {
         return Content(state: state, day: day, next: next, week: week, doneThisWeek: done, plannedThisWeek: planned)
     }
 
-    /// When the widget's content changes on its own: now, then each midnight up to the day after the last one known
-    /// (which shows no data until the app writes again).
+    /// When the widget's content changes on its own: now, then each of the next `timelineDays` midnights. Days after the
+    /// plan's end are rest days, so it never runs out; a truncated snapshot stops at the day after `through` (no data).
     func timeline(from now: Date, calendar: Calendar = .current) -> [Date] {
         var dates = [now]
-        guard let last = days.last?.date, let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: last)) else { return dates }
+        guard !days.isEmpty else { return dates }
+        let end = through.flatMap { calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: $0)) }
         var midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
-        while midnight <= end {
+        for _ in 0..<Self.timelineDays {
+            if let end, midnight > end { break }
             dates.append(midnight)
             midnight = calendar.date(byAdding: .day, value: 1, to: midnight)!
         }
