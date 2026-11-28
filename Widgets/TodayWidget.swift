@@ -49,6 +49,8 @@ struct TodayProvider: TimelineProvider {
         }
         // With no snapshot yet, look again tomorrow; the app reloads the widget as soon as it writes one.
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now))!
-        completion(Timeline(entries: entries, policy: snapshot == nil ? .after(tomorrow) : .atEnd))
+        // Otherwise build the next timeline from the same file when this one runs out (TKL-853), unless a truncated
+        // snapshot has nothing more to show: then look again tomorrow.
+        completion(Timeline(entries: entries, policy: snapshot == nil || dates.count == 1 ? .after(tomorrow) : .atEnd))
     }
 }

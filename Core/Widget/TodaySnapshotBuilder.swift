@@ -12,7 +12,7 @@ extension TodaySnapshot {
 
     /// `name` turns an exercise slug into its name and the word people say for it.
     static func build(_ days: [(date: Date, input: Input)], name: (String) -> (name: String, short: String), starts: [Date],
-                      setUp: Bool, plate: String, calendar: Calendar = .current) -> TodaySnapshot {
+                      setUp: Bool, plate: String, through: Date? = nil, calendar: Calendar = .current) -> TodaySnapshot {
         let built = days.map { date, input -> Day in
             var day = Day(date: calendar.startOfDay(for: date))
             switch input {
@@ -29,7 +29,7 @@ extension TodaySnapshot {
             }
             return day
         }
-        return TodaySnapshot(setUp: setUp, plate: plate, days: built)
+        return TodaySnapshot(setUp: setUp, plate: plate, days: built, through: through.map { calendar.startOfDay(for: $0) })
     }
 
     /// Each movement with working sets, in order: the warm-up and the ramp sets aren't lifts.
