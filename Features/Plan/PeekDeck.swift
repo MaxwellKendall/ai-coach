@@ -56,3 +56,19 @@ struct PeekDeck<Card: View>: View {
 enum PeekDeckPaging {
     static func clamp(_ page: Int, count: Int) -> Int { max(0, min(count - 1, page)) }
 }
+
+/// TKL-1100: which page of a deck is showing, as dots under it (the deck itself is what VoiceOver pages).
+struct PageDots: View {
+    let index: Int
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<count, id: \.self) { page in
+                Circle().fill(page == index ? Color.ink : Color.inkFaint.opacity(0.5)).frame(width: 7, height: 7)
+            }
+        }
+        .animation(.settle, value: index)
+        .accessibilityHidden(true)
+    }
+}

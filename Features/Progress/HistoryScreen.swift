@@ -1,62 +1,117 @@
+import Charts
 import SwiftData
 import SwiftUI
 
-/// FIT-356: every past workout, newest first, each opening what was lifted that day. Progress's third tab. FIT-358:
-/// above them, what the coach sees of you: each main lift's estimated max, sessions done of planned, and check-ins.
+/// FIT-356: every past workout, newest first, each opening what was lifted that day. Progress's third tab.
+/// TKL-1100 (TKL-1089 design): the workouts are the history, so they come right under one swipeable card of estimated
+/// maxes, each with its note quoted (TKL-1087) and a PR tag. The sessions chart and check-ins stay on the coach's view
+/// of a client (`ProgressCharts`); a week's sessions are in its weekly review.
 struct HistoryScreen: View {
-    @Environment(\.modelContext) private var context
+    @Query private var profiles: [Profile]
+    @Query(sort: \Goal.createdAt) private var goals: [Goal]
     @Query(sort: \LogEntry.timestamp) private var entries: [LogEntry]
     @Query private var templates: [Template]
     @Query private var planned: [PlannedActivity]
-    /// Your training as sync units, the coach's view's input; worked out again when the log changes.
-    @State private var units: [String: String] = [:]
+    @State private var maxPage = 0
 
     private var names: [String: String] { Dictionary(templates.map { ($0.slug, $0.name) }, uniquingKeysWith: { first, _ in first }) }
 
     var body: some View {
         let sets = Planner.loggedSets(entries, templates: templates)
         let days = Self.days(entries, sets: sets, planned: planned), names = names
+        let prs = Self.prDays(WinFeed.wins(profile: profiles.first, goals: goals, entries: entries, planned: planned, templates: templates))
+        let lifts = ClientProgress.mainLifts(sets)
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                ProgressCharts(units: units, sets: sets, names: names)
-                ProgressCharts<EmptyView>.section("Workouts") {
-                    if days.isEmpty {
-                        Text("Each workout you log shows up here, with every set.").font(.subheadline).foregroundStyle(Color.inkMuted)
+            VStack(alignment: .leading, spacing: 0) {
+                if !lifts.isEmpty {
+                    PeekDeck(index: $maxPage, count: lifts.count) { page in
+                        maxCard(lifts[page], sets: sets, names: names)
                     }
-                    ForEach(days) { day in
-                        NavigationLink {
-                            HistoryDayView(date: day.date, names: names)
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(Self.date(day.date)).font(.subheadline).foregroundStyle(.secondary)
-                                    Text(TodayScreen.title(lifts: day.lifts.map { names[$0.exercise] ?? $0.exercise })).font(.headline)
-                                        .multilineTextAlignment(.leading)
-                                    Text("\(day.lifts.reduce(0) { $0 + $1.sets.count }) sets").font(.subheadline).foregroundStyle(.secondary)
-                                    // TKL-1087: a day with a note says so, by its first line; a day without one is as before.
-                                    if let note = day.note ?? day.coachNote {
-                                        Label {
-                                            Text(ExerciseHistory.firstLine(note)).lineLimit(1)
-                                        } icon: {
-                                            Image(systemName: day.note == nil ? "quote.opening" : "text.quote").foregroundStyle(Plate.current.mark)
-                                        }
-                                        .font(.subheadline).foregroundStyle(Color.inkMuted).padding(.top, 2)
-                                        .accessibilityLabel((day.note == nil ? "Coach's note: " : "Your note: ") + ExerciseHistory.firstLine(note))
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        if day.id != days.last?.id { Divider() }
+                    if lifts.count > 1 {
+                        PageDots(index: min(maxPage, lifts.count - 1), count: lifts.count).frame(maxWidth: .infinity).padding(.top, 10)
                     }
                 }
+                Text("WORKOUTS").font(.footnote.weight(.semibold)).tracking(0.4).foregroundStyle(Color.inkMuted)
+                    .padding(.horizontal, 26).padding(.top, lifts.isEmpty ? 4 : 22).padding(.bottom, 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    if days.isEmpty {
+                        Text("Each workout you log shows up here with every set and what you wrote about it.")
+                            .font(.subheadline).foregroundStyle(Color.inkMuted).padding(16)
+                    }
+                    ForEach(days) { day in
+                        row(day, pr: prs.contains(Calendar.current.startOfDay(for: day.date)), names: names)
+                        if day.id != days.last?.id { Divider().padding(.leading, 16) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardBackground()
+                .padding(.horizontal, 22)
             }
-            .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
+            .padding(.top, 8).padding(.bottom, 32)
         }
-        .task(id: entries.count) { units = (try? SyncUnits.all(in: context)) ?? [:] }
+    }
+
+    /// One main lift's estimated max now and its line, a page of the max card.
+    private func maxCard(_ slug: String, sets: [LoggedSet], names: [String: String]) -> some View {
+        let trend = Training.estimated1RMTrend(sets, exercise: slug)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(names[slug] ?? slug).font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                if let last = trend.last {
+                    Text("\(Coach.number(last.value.rounded())) lb").font(.headline).monospacedDigit()
+                }
+            }
+            Text("Estimated max").font(.footnote).foregroundStyle(Color.inkMuted)
+            // A flat line says nothing a number doesn't.
+            if Set(trend.map(\.value)).count > 1 {
+                Chart(trend, id: \.date) { point in
+                    LineMark(x: .value("Day", point.date), y: .value("lb", point.value))
+                        .foregroundStyle(Plate.current.mark).interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .chartXAxis(.hidden).chartYAxis(.hidden)
+                .frame(height: 64)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .cardBackground()
+        .accessibilityElement(children: .combine)
+    }
+
+    private func row(_ day: ExerciseHistory.Day, pr: Bool, names: [String: String]) -> some View {
+        NavigationLink {
+            HistoryDayView(date: day.date, names: names)
+        } label: {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(Text(Self.date(day.date)).foregroundStyle(Color.inkMuted))\(Text(pr ? " · " : "").foregroundStyle(Color.inkMuted))\(Text(pr ? "PR" : "").fontWeight(.semibold).foregroundStyle(Color.good))")
+                        .font(.footnote)
+                    Text(TodayScreen.title(lifts: day.lifts.map { names[$0.exercise] ?? $0.exercise })).font(.headline)
+                        .multilineTextAlignment(.leading)
+                    // TKL-1087: a day with a note quotes its first line; a day without one is as before.
+                    if let note = day.note ?? day.coachNote, let quoted = Self.quoted(note) {
+                        Label {
+                            Text(quoted).lineLimit(3).multilineTextAlignment(.leading)
+                        } icon: {
+                            Image(systemName: day.note == nil ? "quote.opening" : "note.text").foregroundStyle(Color.inkMuted)
+                        }
+                        .font(.subheadline).foregroundStyle(Color.ink).padding(.top, 2)
+                        .accessibilityLabel((day.note == nil ? "Coach's note: " : "Your note: ") + ExerciseHistory.firstLine(note))
+                    }
+                    Text("\(day.lifts.reduce(0) { $0 + $1.sets.count }) sets").font(.footnote).foregroundStyle(Color.inkMuted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).padding(.top, 20)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -85,6 +140,17 @@ extension HistoryScreen {
     static func summary(on day: Date, in entries: [LogEntry]) -> LogEntry? {
         let summaries = entries.filter { $0.kind == .workout && $0.templateRef == nil && Calendar.current.isDate($0.timestamp, inSameDayAs: day) }
         return summaries.last { !$0.note.isEmpty } ?? summaries.last
+    }
+
+    /// TKL-1100: a note as the list quotes it: its first line, in quotes; nil when it's blank.
+    static func quoted(_ note: String) -> String? {
+        let line = ExerciseHistory.firstLine(note)
+        return line.isEmpty ? nil : "“\(line)”"
+    }
+
+    /// TKL-1100: the days a personal best was set, tagged PR in the list.
+    static func prDays(_ wins: [WinItem], calendar: Calendar = .current) -> Set<Date> {
+        Set(wins.filter { $0.kind == .pr }.map { calendar.startOfDay(for: $0.date) })
     }
 
     /// "Friday, Jul 10", with the year when it isn't this one.
