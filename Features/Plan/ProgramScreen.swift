@@ -215,10 +215,10 @@ struct ProgramScreen: View {
             }, phases: profile.programSlug == nil)
             .padding(.horizontal, 22)
             .padding(.top, 12)
-            SwipeDeck(index: index, count: weeks.count, gate: swipes) { week in
+            // TKL-1100: next week peeks at the right edge.
+            PeekDeck(index: index, count: weeks.count, gate: swipes) { week in
                 weekCard(week, weeks: weeks, start: start, current: current, profile: profile)
             }
-            .padding(.horizontal, 22)
             .padding(.top, 18)
             .padding(.bottom, 20)
         }
@@ -242,11 +242,10 @@ struct ProgramScreen: View {
                 if !coached {
                     goalCard.padding(.horizontal, 22).padding(.top, 12)
                 }
-                SwipeDeck(index: Binding(get: { min(selected ?? current, mondays.count - 1) }, set: { selected = $0 }),
-                          count: mondays.count, gate: swipes) { index in
+                PeekDeck(index: Binding(get: { min(selected ?? current, mondays.count - 1) }, set: { selected = $0 }),
+                         count: mondays.count, gate: swipes) { index in
                     plannedWeekCard(mondays[index], this: this)
                 }
-                .padding(.horizontal, 22)
                 .padding(.top, coached ? 18 : 14)
                 .padding(.bottom, 20)
             }
@@ -255,20 +254,39 @@ struct ProgramScreen: View {
 
     private var activeGoals: [Goal] { goals.filter { $0.status == .active } }
 
+    /// TKL-1100 (TKL-1089 design): goals but no program: how many, their chips and one sentence over Set a date, not
+    /// every goal in one bold run-on line. No goal yet: the dashed question mark over Set a goal.
     private var goalCard: some View {
         let hasGoal = !activeGoals.isEmpty
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                Text(hasGoal ? "✓" : "?").font(.headline).foregroundStyle(Color.inkFaint)
-                    .frame(width: 40, height: 40)
-                    .overlay(Circle().strokeBorder(Color.inkFaint, style: StrokeStyle(lineWidth: 3, dash: [4, 4])))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(hasGoal ? activeGoals.map(NewGoalSheet.title(for:)).formatted(.list(type: .and)) : "No goal yet")
-                        .font(.display(20))
-                    Text(hasGoal ? "Set a date to build your weeks around a goal." : "Set a goal and a date, and the weeks build around it.")
-                        .foregroundStyle(Color.inkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+            if hasGoal {
+                Text(NoProgramGoals.eyebrow(activeGoals.count))
+                    .font(.footnote.weight(.semibold)).textCase(.uppercase).foregroundStyle(Color.inkMuted)
+                Flow(spacing: 6) {
+                    ForEach(activeGoals) { goal in
+                        Text(NewGoalSheet.title(for: goal)).font(.subheadline)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.fill, in: .rect(cornerRadius: 12))
+                    }
+                }
+                .padding(.top, 10)
+                .accessibilityElement(children: .combine)
+                Text("Pick a date and your weeks are built around getting there.")
+                    .font(.subheadline).foregroundStyle(Color.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 10)
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    Text("?").font(.headline).foregroundStyle(Color.inkFaint)
+                        .frame(width: 40, height: 40)
+                        .overlay(Circle().strokeBorder(Color.inkFaint, style: StrokeStyle(lineWidth: 3, dash: [4, 4])))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No goal yet").font(.display(20))
+                        Text("Set a goal and a date, and the weeks build around it.")
+                            .foregroundStyle(Color.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             Button { settingGoal = true } label: {
@@ -351,6 +369,8 @@ struct ProgramScreen: View {
 
     /// TKL-846: "Plan this week with AI" / "Redo next week with AI", what's left of the week's redos, the cap, the
     /// redesign in progress inline, and a failure that left the week as it was. A free lifter gets the paywall.
+    /// TKL-1100 (TKL-1089 design): one row in the card: what the AI uses, then a Lifter Pro pill for a free lifter or
+    /// the designs left as dots for Lifter Pro; designing in place with a thin progress line, never a spinner.
     @ViewBuilder private func redoControl(_ monday: Date, next: Bool) -> some View {
         let state = WeekRedo.state(plan: try? Planner.plan(weekOf: monday, in: context), lifterPro: pro.lifterPro,
                                    offered: redoOffered, designing: Planner.designing.weeks.contains(monday))
@@ -367,35 +387,67 @@ struct ProgramScreen: View {
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("\(id).retry")
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 4)
+                    .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 4)
                     .background(Color.fill, in: .rect(cornerRadius: 14))
                     .accessibilityIdentifier("\(id).failed")
                 }
+                let caption = WeekRedo.caption(state, next: next)
                 if state == .designing {
-                    RedoProgress().accessibilityHidden(true)
-                } else if let title = WeekRedo.button(state, next: next) {
-                    Button(title, systemImage: "sparkles") { redo(monday) }
-                        .buttonStyle(.secondary)
-                        .accessibilityIdentifier(id)
-                }
-                if let caption = WeekRedo.caption(state, next: next) {
-                    if state == .capped {
-                        Text(caption).font(.subheadline).foregroundStyle(Color.inkMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 16).padding(.vertical, 14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.fill, in: .rect(cornerRadius: 18))
-                            .accessibilityIdentifier("\(id).capped")
-                    } else {
-                        Text(caption).font(.footnote).foregroundStyle(Color.inkMuted).multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("\(id).caption")
+                    VStack(spacing: 8) {
+                        RedoProgress().accessibilityHidden(true)
+                        if let caption {
+                            Text(caption).font(.footnote).foregroundStyle(Color.inkMuted).multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity)
+                                .accessibilityIdentifier("\(id).caption")
+                        }
                     }
+                } else if state == .capped, let caption {
+                    Text(caption).font(.subheadline).foregroundStyle(Color.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.fill, in: .rect(cornerRadius: 18))
+                        .accessibilityIdentifier("\(id).capped")
+                } else if let title = WeekRedo.button(state, next: next) {
+                    redoRow(title, caption: caption, badge: WeekRedo.badge(state)) { redo(monday) }
+                        .accessibilityIdentifier(id)
                 }
             }
             .animation(.settle, value: state)
         }
+    }
+
+    /// TKL-1100: the AI row: sparkles, its title over what it uses or what's left, and the pill or dots at the end.
+    private func redoRow(_ title: String, caption: String?, badge: WeekRedo.Badge?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                    if let caption {
+                        Text(caption).font(.footnote).foregroundStyle(Color.inkMuted)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                switch badge {
+                case .lifterPro: ProPill(title: "Lifter Pro")
+                case .left(let left, let of): LeftDots(left: left, of: of)
+                case nil: EmptyView()
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(minHeight: 60)
+            .background(Color.fill, in: .rect(cornerRadius: 18))
+            .contentShape(.rect(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(title)
+        .accessibilityValue([caption, badge == .lifterPro ? "Lifter Pro" : nil].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// TKL-846: a free lifter gets the Lifter Pro paywall; Lifter Pro has the AI plan the week, the screen usable meanwhile.

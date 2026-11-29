@@ -7,7 +7,7 @@ import SwiftUI
 enum WeekRedo: Equatable {
     /// A coach's week, or a card that doesn't offer AI planning.
     case hidden
-    /// A free lifter: the button, with "Lifter Pro" under it. `designed` when the AI designed the week before.
+    /// A free lifter: the row, with a Lifter Pro pill. `designed` when the AI designed the week before.
     case upsell(designed: Bool)
     /// A week the AI hasn't designed yet.
     case plan
@@ -47,10 +47,10 @@ enum WeekRedo: Equatable {
     }
 
     private static func week(_ next: Bool) -> String { next ? "next week" : "this week" }
-    /// "this week" or "for next week", after a count of redos.
+    /// "this week" or "for next week", after "No redos left".
     private static func whose(_ next: Bool) -> String { next ? "for next week" : "this week" }
 
-    /// The button's title; nil when the card shows no button.
+    /// The row's title; nil when the card shows no row.
     @MainActor
     static func button(_ state: WeekRedo, next: Bool) -> String? {
         switch state {
@@ -60,21 +60,55 @@ enum WeekRedo: Equatable {
         }
     }
 
-    /// The line under the button, or in its place.
+    /// TKL-1100: what the AI plans from, said to everyone it's offered to, until there are redos to count.
+    static let uses = "From what you logged, your goal and your gym"
+
+    /// The line under the row's title, or in the row's place.
     @MainActor
     static func caption(_ state: WeekRedo, next: Bool) -> String? {
         switch state {
         case .hidden: nil
-        case .upsell: "Lifter Pro"
-        case .plan: "Then \(Planner.redesignsPerWeek) redos \(whose(next)) if you want changes"
-        case .redo(let left): "\(left) \(left == 1 ? "redo" : "redos") left \(whose(next)) · logged days stay"
-        case .capped: "No redos left \(whose(next)). \(1 + Planner.redesignsPerWeek) AI designs a week is the most; this one stays as planned."
-        case .designing: "Redesigning \(week(next))… days you’ve logged stay as they are."
+        case .upsell, .plan: uses
+        case .redo(let left): "\(left) \(left == 1 ? "redo" : "redos") left · logged days stay"
+        case .capped:
+            "No redos left \(whose(next)). \(spelled(1 + Planner.redesignsPerWeek)) AI designs a week is the most; this one stays as planned."
+        case .designing: "Designing \(week(next)) from what you logged… days you’ve logged stay."
         }
     }
 
+    /// TKL-1100: what sits at the row's right edge: a Lifter Pro pill for a free lifter, the week's designs left as
+    /// dots for Lifter Pro.
+    enum Badge: Equatable {
+        case lifterPro
+        case left(Int, of: Int)
+    }
+
+    @MainActor
+    static func badge(_ state: WeekRedo) -> Badge? {
+        let designs = 1 + Planner.redesignsPerWeek
+        return switch state {
+        case .upsell: .lifterPro
+        case .plan: .left(designs, of: designs)
+        case .redo(let left): .left(left, of: designs)
+        case .hidden, .capped, .designing: nil
+        }
+    }
+
+    private static func spelled(_ number: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .spellOut
+        formatter.locale = Locale(identifier: "en_US")
+        let word = formatter.string(from: number as NSNumber) ?? "\(number)"
+        return word.prefix(1).uppercased() + word.dropFirst()
+    }
+
     /// The model failed or wasn't there: the week is as it was, and no redo was used.
-    static let failed = "Couldn’t redo the week. It’s as it was."
+    static let failed = "Couldn’t redo the week. It’s as it was; no redo used."
+}
+
+/// TKL-1100: Program with no program yet: how many goals, over their chips.
+enum NoProgramGoals {
+    static func eyebrow(_ count: Int) -> String { "\(count) \(count == 1 ? "goal" : "goals") · no date yet" }
 }
 
 /// TKL-846: a day being redesigned: a soft bar where its lifts will be, shimmering, a share of the row's width.

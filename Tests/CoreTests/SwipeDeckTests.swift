@@ -29,3 +29,12 @@ struct SwipeDeckTests {
         #expect(SwipeDeckLayout.moving(drag: .zero, throwing: false, settling: true))
     }
 }
+
+/// TKL-1100: Program's peek deck never pages off either end.
+struct PeekDeckPagingTests {
+    @Test func pagesStayInTheDeck() {
+        #expect(PeekDeckPaging.clamp(-1, count: 12) == 0)
+        #expect(PeekDeckPaging.clamp(4, count: 12) == 4)
+        #expect(PeekDeckPaging.clamp(12, count: 12) == 11)
+    }
+}

@@ -78,26 +78,47 @@ struct WeekRedoTests {
         }
     }
 
+    /// TKL-1100 (TKL-1089 design): one AI row in the card. Its title, what it uses or what's left, and on the right a
+    /// Lifter Pro pill for a free lifter or the week's designs left as dots for Lifter Pro.
     @Test func theCardsWords() {
+        let uses = "From what you logged, your goal and your gym"
         #expect(WeekRedo.button(.plan, next: false) == "Plan this week with AI")
         #expect(WeekRedo.button(.plan, next: true) == "Plan next week with AI")
-        #expect(WeekRedo.caption(.plan, next: false) == "Then 2 redos this week if you want changes")
-        #expect(WeekRedo.caption(.plan, next: true) == "Then 2 redos for next week if you want changes")
+        #expect(WeekRedo.caption(.plan, next: false) == uses)
+        #expect(WeekRedo.caption(.plan, next: true) == uses)
         #expect(WeekRedo.button(.redo(left: 2), next: false) == "Redo this week with AI")
         #expect(WeekRedo.button(.redo(left: 2), next: true) == "Redo next week with AI")
-        #expect(WeekRedo.caption(.redo(left: 2), next: false) == "2 redos left this week · logged days stay")
-        #expect(WeekRedo.caption(.redo(left: 1), next: false) == "1 redo left this week · logged days stay")
-        #expect(WeekRedo.caption(.redo(left: 1), next: true) == "1 redo left for next week · logged days stay")
+        #expect(WeekRedo.caption(.redo(left: 2), next: false) == "2 redos left · logged days stay")
+        #expect(WeekRedo.caption(.redo(left: 1), next: true) == "1 redo left · logged days stay")
         #expect(WeekRedo.button(.capped, next: false) == nil)
         #expect(WeekRedo.caption(.capped, next: false)
-                == "No redos left this week. 3 AI designs a week is the most; this one stays as planned.")
+                == "No redos left this week. Three AI designs a week is the most; this one stays as planned.")
+        #expect(WeekRedo.caption(.capped, next: true)
+                == "No redos left for next week. Three AI designs a week is the most; this one stays as planned.")
         #expect(WeekRedo.button(.upsell(designed: false), next: false) == "Plan this week with AI")
         #expect(WeekRedo.button(.upsell(designed: true), next: true) == "Redo next week with AI")
-        #expect(WeekRedo.caption(.upsell(designed: false), next: false) == "Lifter Pro")
+        #expect(WeekRedo.caption(.upsell(designed: false), next: false) == uses)
         #expect(WeekRedo.button(.designing, next: false) == nil)
-        #expect(WeekRedo.caption(.designing, next: false) == "Redesigning this week… days you’ve logged stay as they are.")
-        #expect(WeekRedo.caption(.designing, next: true) == "Redesigning next week… days you’ve logged stay as they are.")
-        #expect(WeekRedo.failed == "Couldn’t redo the week. It’s as it was.")
+        #expect(WeekRedo.caption(.designing, next: false) == "Designing this week from what you logged… days you’ve logged stay.")
+        #expect(WeekRedo.caption(.designing, next: true) == "Designing next week from what you logged… days you’ve logged stay.")
+        #expect(WeekRedo.failed == "Couldn’t redo the week. It’s as it was; no redo used.")
+    }
+
+    @Test func theRowsBadge() {
+        #expect(WeekRedo.badge(.upsell(designed: false)) == .lifterPro)
+        #expect(WeekRedo.badge(.upsell(designed: true)) == .lifterPro)
+        #expect(WeekRedo.badge(.plan) == .left(3, of: 3))
+        #expect(WeekRedo.badge(.redo(left: 2)) == .left(2, of: 3))
+        #expect(WeekRedo.badge(.redo(left: 1)) == .left(1, of: 3))
+        #expect(WeekRedo.badge(.capped) == nil)
+        #expect(WeekRedo.badge(.designing) == nil)
+        #expect(WeekRedo.badge(.hidden) == nil)
+    }
+
+    /// TKL-1100: Program with no program counts the goals over their chips, not one run-on line.
+    @Test func goalsWithoutAProgramAreCounted() {
+        #expect(NoProgramGoals.eyebrow(1) == "1 goal · no date yet")
+        #expect(NoProgramGoals.eyebrow(6) == "6 goals · no date yet")
     }
 
     /// A lifter with no program: this week planned by code, designed, a day logged, then redone. The logged day keeps
