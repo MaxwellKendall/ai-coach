@@ -9,13 +9,13 @@ import { fileURLToPath } from "node:url";
 import { Asc, loadAscEnv } from "./asc.mjs";
 import { loadSecrets } from "./load-env.mjs";
 import { sendToReview } from "./review-submission.mjs";
+import { syncListing, writeSubscriptions } from "./store-writes.mjs";
 import { xcodeCommand } from "./xcode-run.mjs";
 import {
-  EDITABLE_VERSION_STATES,
   archiveArgs,
   findProcessedBuild,
-  keptCopyLines,
   checkListing,
+  submitCommand,
   stopsBeforeBuild,
   bumpBuildNumber,
   createFailures,
@@ -248,9 +248,11 @@ if (!reuseBuild && !dryRun && !failures.blocksUpload()) {
   console.log(`  then poll builds until build ${buildNumber} (or the next one, on a real run) is VALID.`);
 }
 
+// One build for both writes below: the subscriptions' report and the listing's build attach (TKL-1129).
+const releaseBuild = { number: buildNumber, id: store?.uploadedBuildId };
 if (subscriptionPlan) {
   try {
-    await applyStoreSubscriptions(asc, subscriptionPlan, store.app.id, { buildNumber, buildId: store.uploadedBuildId });
+    await applyStoreSubscriptions(asc, subscriptionPlan, store.app.id, releaseBuild);
   } catch (error) {
     fail(`Subscriptions: ${agreementFailure(error)}`, { blocksUpload: false });
   }
@@ -319,8 +321,9 @@ console.log(videoHostingNote());
 if (store && asc && notes) {
   try {
     await syncListing({
-      asc, dryRun: dryRun || failures.length > 0, store, marketing, listing, urls, notes,
-      buildId: store.uploadedBuildId, phone: process.env.ASC_CONTACT_PHONE,
+      client: asc, preview: dryRun || failures.length > 0, store, versionString: marketing, copy: listing, links: urls, notes,
+      build: releaseBuild,
+      reviewer: { contact: review.contact, demoEmail: clientEmail, demoPassword: process.env.DEMO_PASSWORD, phone: process.env.ASC_CONTACT_PHONE },
     });
   } catch (error) {
     fail(`Listing: ${error.message}`);
@@ -344,7 +347,7 @@ if (submit) {
   }
 } else {
   console.log("\nStopped before submission. Screenshots were not changed.");
-  console.log("When the listing looks right: npm run release -- submit");
+  console.log(`When the listing looks right: ${submitCommand(reuseBuild)}`);
 }
 
 console.log("\n---");
@@ -476,14 +479,9 @@ async function applyStoreSubscriptions(client, plan, appId, build) {
     return;
   }
   console.log("\nWriting subscriptions.");
-  const locked = [];
-  const created = await applySubscriptionPlan(client, plan, { appId, groupIds: subscriptionGroupIds, locked });
   // Locked copy (409 UNMODIFIABLE) stays as App Store Connect has it; the listing and build attach still run (TKL-1129).
-  keptCopy = keptCopyLines(locked, build);
+  keptCopy = await writeSubscriptions(client, plan, { appId, groupIds: subscriptionGroupIds, build });
   for (const line of keptCopy) console.log(line);
-  for (const item of plan.submit) {
-    if (!item.id && created.get(item.productId)) item.id = created.get(item.productId);
-  }
   console.log("Subscriptions were created or updated. No product was deleted.");
 }
 
@@ -625,125 +623,5 @@ async function pollBuild(client, appId, number) {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 20_000));
   }
   throw new Error(`Build ${number} was still processing after 40 minutes.`);
-}
-
-async function syncListing({ asc: client, dryRun: preview, store: found, marketing: versionString, listing: copy, urls: links, notes: reviewText, buildId, phone }) {
-  let version = found.versions.find((item) => item.attributes.versionString === versionString);
-  console.log("\nScreenshots are left as they are.");
-  if (!version) {
-    console.log(preview ? `Would create iOS ${versionString}.` : `Creating iOS ${versionString}.`);
-    if (preview) return;
-    const created = await client.post("/v1/appStoreVersions", {
-      data: {
-        type: "appStoreVersions",
-        attributes: { platform: "IOS", versionString },
-        relationships: { app: { data: { type: "apps", id: found.app.id } } },
-      },
-    });
-    version = created.data;
-    found.versions.unshift(version);
-  }
-  const state = version.attributes.appStoreState;
-  if (!EDITABLE_VERSION_STATES.has(state)) {
-    console.log(`Version ${versionString} is ${state}, so the listing is not edited.`);
-    return;
-  }
-  console.log(preview ? `Would set the ${versionString} listing (${state}).` : `Setting the ${versionString} listing.`);
-  const localizations = await client.get(`/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`);
-  let localization = (localizations.data || []).find((item) => item.attributes.locale === "en-US") || localizations.data?.[0];
-  const attributes = {
-    description: copy.description,
-    keywords: copy.keywords,
-    promotionalText: copy.promotional,
-    supportUrl: links.supportUrl,
-    marketingUrl: links.marketingUrl,
-    whatsNew: copy.whatsNew,
-  };
-  if (!localization) {
-    if (preview) console.log("Would create the en-US version localization.");
-    else localization = (await client.post("/v1/appStoreVersionLocalizations", {
-      data: { type: "appStoreVersionLocalizations", attributes: { locale: "en-US", ...attributes }, relationships: { appStoreVersion: { data: { type: "appStoreVersions", id: version.id } } } },
-    })).data;
-  } else if (preview) {
-    console.log(`Would update ${localization.attributes.locale}: description, What's New, promotional text, keywords, support and marketing URLs.`);
-  } else {
-    try {
-      await client.patch(`/v1/appStoreVersionLocalizations/${localization.id}`, { data: { type: "appStoreVersionLocalizations", id: localization.id, attributes } });
-    } catch (error) {
-      if (!/whatsNew|whats.new/i.test(error.message)) throw error;
-      console.log("What's New was refused (usual for the first version). Sending the listing without it.");
-      const { whatsNew, ...rest } = attributes;
-      void whatsNew;
-      await client.patch(`/v1/appStoreVersionLocalizations/${localization.id}`, { data: { type: "appStoreVersionLocalizations", id: localization.id, attributes: rest } });
-    }
-  }
-  if (preview) console.log(`Would set the app name, subtitle and privacy policy URL.`);
-  else await patchAppInfo(client, found.app.id, links);
-  if (buildId) {
-    console.log(preview ? "Would attach the processed build." : "Attaching the processed build.");
-    if (!preview) {
-      await client.patch(`/v1/appStoreVersions/${version.id}`, {
-        data: { type: "appStoreVersions", id: version.id, relationships: { build: { data: { type: "builds", id: buildId } } } },
-      });
-    }
-  } else console.log("No new build to attach.");
-  await writeReviewDetails(client, version.id, reviewText, phone, preview);
-}
-
-async function patchAppInfo(client, appId, links) {
-  const infos = await client.get(`/v1/apps/${appId}/appInfos?include=appInfoLocalizations&limit=5`);
-  const localization = (infos.included || []).find((item) => item.type === "appInfoLocalizations" && item.attributes.locale === "en-US")
-    || (infos.included || []).find((item) => item.type === "appInfoLocalizations");
-  if (!localization) {
-    console.log("No app info localization to update (name, subtitle, privacy URL).");
-    return;
-  }
-  await client.patch(`/v1/appInfoLocalizations/${localization.id}`, {
-    data: {
-      type: "appInfoLocalizations",
-      id: localization.id,
-      attributes: { name: links.name, subtitle: links.subtitle, privacyPolicyUrl: links.privacyPolicyUrl },
-    },
-  });
-}
-
-async function writeReviewDetails(client, versionId, reviewText, phone, preview) {
-  let existing;
-  try {
-    existing = (await client.get(`/v1/appStoreVersions/${versionId}/appStoreReviewDetail`)).data;
-  } catch (error) {
-    if (error.status !== 404) throw error;
-  }
-  const contactPhone = phone || existing?.attributes?.contactPhone;
-  const hasPhone = Boolean(existing?.attributes?.contactPhone);
-  console.log(`Review contact phone: ${hasPhone || phone ? "available" : "missing"}. Demo account: ${process.env.DEMO_CLIENT_EMAIL}. Notes: ${reviewText.length} characters.`);
-  if (!contactPhone) {
-    throw new Error("Review contact phone is missing. Set ASC_CONTACT_PHONE in .env (it is not committed).");
-  }
-  const attributes = {
-    contactFirstName: review.contact.firstName,
-    contactLastName: review.contact.lastName,
-    contactEmail: review.contact.email,
-    contactPhone,
-    demoAccountName: process.env.DEMO_CLIENT_EMAIL,
-    demoAccountPassword: process.env.DEMO_PASSWORD,
-    demoAccountRequired: true,
-    notes: reviewText,
-  };
-  if (preview) {
-    console.log("Would set review contact, the demo account from the environment, and the notes. Nothing was sent.");
-    return;
-  }
-  if (existing?.id) {
-    await client.patch(`/v1/appStoreReviewDetails/${existing.id}`, { data: { type: "appStoreReviewDetails", id: existing.id, attributes } });
-  } else {
-    await client.post("/v1/appStoreReviewDetails", {
-      data: {
-        type: "appStoreReviewDetails",
-        attributes,
-        relationships: { appStoreVersion: { data: { type: "appStoreVersions", id: versionId } } },
-      },
-    });
-  }
 }
 

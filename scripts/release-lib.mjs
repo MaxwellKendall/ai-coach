@@ -40,6 +40,11 @@ export async function findProcessedBuild(client, appId, number) {
   return build.id;
 }
 
+/** The command the run prints for submitting: with --build N it keeps --build N, so following it never uploads again (TKL-1129). */
+export function submitCommand(reuseBuild) {
+  return reuseBuild ? `npm run release -- --build ${reuseBuild} submit` : "npm run release -- submit";
+}
+
 /** What the run says about subscription copy App Store Connect kept locked (409 UNMODIFIABLE). Not a failure (TKL-1129). */
 export function keptCopyLines(locked, { buildNumber, buildId } = {}) {
   if (!locked?.length) return [];
