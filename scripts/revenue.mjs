@@ -35,6 +35,7 @@ export function secretEnvPaths(home = homedir(), cwd = process.cwd()) {
   return [
     resolve(home, ".config/agents/secrets.env"),
     resolve(home, ".config/secrets.env"),
+    resolve(home, "dev/.secrets.env"),
     resolve(cwd, ".env"),
   ];
 }
@@ -567,7 +568,63 @@ export function windowCoverage(dayStatus = {}) {
   };
 }
 
-export function subscriptionSnapshotFromReport(sub, targets, endDate) {
+export const SUBSCRIPTION_ALTERNATIVE_SOURCE = "App Store Server API (per-transaction status) or RevenueCat";
+
+/** In-app purchase rows (subscriptions included) for Barbrabell or Remix in SALES rows. Apple product type
+ * identifiers for in-app purchases start with IA (iOS) or FI (macOS); app downloads and updates do not. */
+export function inAppSalesByProduct(rows, targets) {
+  const out = {};
+  for (const row of rows || []) {
+    const type = String(col(row, ["Product Type Identifier"]) || "").toUpperCase();
+    if (!/^(IA|FI)/.test(type)) continue;
+    const target = targets.find((t) => matchesApp(row, t));
+    if (!target) continue;
+    out[target.product] = (out[target.product] || 0) + (num(col(row, ["Units"])) || 1);
+  }
+  return out;
+}
+
+/** Apple answers "Invalid vendor number" for SUBSCRIPTION reports on every version while the same vendor works
+ * for SALES (TKL-1112). Apple serves subscription reports only once the vendor account has subscription activity,
+ * so fall back to SALES: every purchase and renewal of a subscription appears there too. */
+function snapshotFromSalesWhenVendorRejected(coverage, sales, targets, endDate) {
+  const rejected = coverage.unknownDays.length && coverage.unknownDays.every((d) => d.kind === "invalid_vendor_number");
+  if (!rejected || !sales) return null;
+  const salesCoverage = windowCoverage(sales.dayStatus);
+  // Apple publishes yesterday's SALES around 5 am Pacific; a "not available yet" day is pending, not missing.
+  const pending = salesCoverage.unknownDays.filter((d) => d.status === 404 && /not available yet/i.test(d.error || ""));
+  const pendingDates = new Set(pending.map((d) => d.date));
+  const covered = Object.keys(sales.dayStatus || {}).filter((d) => !pendingDates.has(d)).sort();
+  salesCoverage.complete = salesCoverage.unknownDays.length === pending.length && covered.length > 0;
+  const asOf = covered.at(-1) || endDate;
+  const why = "Apple rejects this vendor number for SUBSCRIPTION reports (HTTP 400 \"Invalid vendor number\" on every report version) "
+    + "while accepting the same number for SALES. Apple serves subscription reports only once the account has had subscription activity";
+  if (!salesCoverage.complete) {
+    return { available: false, reason: `${why}, and SALES is incomplete for the window, so App Store MRR is unknown. Alternative source: ${SUBSCRIPTION_ALTERNATIVE_SOURCE}.`, coverage };
+  }
+  const inApp = inAppSalesByProduct(sales.rows, targets);
+  const sold = Object.entries(inApp);
+  if (sold.length) {
+    const list = sold.map(([product, units]) => `${product} ${units} in-app purchase unit${units === 1 ? "" : "s"}`).join(", ");
+    return {
+      available: false,
+      reason: `${why}. SALES shows ${list} in the window, so there are subscribers, but Apple's subscription report is not available yet to say how many are active; App Store MRR is unknown. Alternative source: ${SUBSCRIPTION_ALTERNATIVE_SOURCE}.`,
+      coverage,
+    };
+  }
+  return {
+    available: true,
+    date: asOf,
+    frequency: "DAILY",
+    assumedZero: true,
+    source: "SALES",
+    reason: `${why}, and this account has none for Barbrabell or Remix. SALES covers ${covered.length} of the window's ${salesCoverage.requested} days${pending.length ? ` (${pending.length} not published by Apple yet)` : ""} and shows no in-app purchases or subscription renewals for either app, so App Store MRR is $0 as of ${asOf}. A yearly subscription bought before the window would not show here; if that matters, check ${SUBSCRIPTION_ALTERNATIVE_SOURCE}.`,
+    byProduct: summarizeSubscriptionSnapshot([], targets),
+    coverage,
+  };
+}
+
+export function subscriptionSnapshotFromReport(sub, targets, endDate, { sales } = {}) {
   const coverage = windowCoverage(sub?.dayStatus);
   if (coverage.okDates.length) {
     const date = coverage.okDates.at(-1);
@@ -592,6 +649,8 @@ export function subscriptionSnapshotFromReport(sub, targets, endDate) {
       coverage,
     };
   }
+  const fromSales = snapshotFromSalesWhenVendorRejected(coverage, sales, targets, endDate);
+  if (fromSales) return fromSales;
   const reasons = summarizeUnknownDays(coverage.unknownDays) || "SUBSCRIPTION reports were not requested";
   return { available: false, reason: reasons, coverage };
 }
@@ -760,6 +819,14 @@ export function stripeMrr(subscriptions) {
   };
 }
 
+function appStoreReason(report) {
+  return report.metrics?.ascSubscriptionSnapshot?.reason || report.metrics?.appStore?.reason || report.asc?.sales?.message || null;
+}
+
+function vendorRejectedSubscriptions(report) {
+  return /rejects this vendor number for SUBSCRIPTION/.test(report.metrics?.appStore?.reason || "");
+}
+
 export function formatDashboardComment(report) {
   const lines = [];
   lines.push(`# Revenue pull — ${report.generatedAt}`);
@@ -841,12 +908,15 @@ export function formatDashboardComment(report) {
         lines.push(`- App Store MRR: ${amount.value == null ? `UNKNOWN (${amount.reason})` : usd(amount.value)} (basis: ${basis})`);
       }
     } else {
-      lines.push(`No usable SUBSCRIPTION report in the window, so active subscriptions and App Store MRR are UNKNOWN${snap?.reason || sales?.message ? ` (${snap?.reason || sales.message})` : ""} and are not assumed to be zero.`);
+      lines.push(`No usable SUBSCRIPTION report in the window, so active subscriptions and App Store MRR are UNKNOWN${appStoreReason(report) ? ` (${appStoreReason(report)})` : ""} and are not assumed to be zero.`);
     }
     const ev = report.metrics?.ascEvents;
     if (ev?.available === false) {
       lines.push("");
-      lines.push(`Subscription events in the window: UNKNOWN (${ev.reason}).`);
+      const evReason = vendorRejectedSubscriptions(report)
+        ? "Apple serves no SUBSCRIPTION_EVENT report for this vendor yet, for the same reason as SUBSCRIPTION above"
+        : ev.reason;
+      lines.push(`Subscription events in the window: UNKNOWN (${evReason}).`);
     } else if (ev) {
       lines.push("");
       lines.push(ev.assumedZero
@@ -1434,7 +1504,7 @@ export async function runPull({ env = process.env, now = new Date(), home, cwd }
     reports: Object.fromEntries(Object.entries(sales.reports || {}).map(([k, v]) => [k, { ...v }])),
   };
 
-  const snapshot = subscriptionSnapshotFromReport(sales.reports?.SUBSCRIPTION, listed.targets, window.endDate);
+  const snapshot = subscriptionSnapshotFromReport(sales.reports?.SUBSCRIPTION, listed.targets, window.endDate, { sales: sales.reports?.SALES });
   if (snapshot.available) {
     report.metrics.ascSubscriptionSnapshot = snapshot;
     report.metrics.appStore = {
