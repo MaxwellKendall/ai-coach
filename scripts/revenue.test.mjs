@@ -23,6 +23,7 @@ import {
   reportWindow,
   resolveAscKeyPath,
   sanitizePublicError,
+  secretEnvPaths,
   stripeErrorSummary,
   stripeHeaders,
   stripeKeyMode,
@@ -462,4 +463,85 @@ test("the dashboard comment lists unknown MRR and the exact missing sources", ()
   assert.match(comment, /does not allow this request/);
   assert.match(comment, /STRIPE_READONLY_KEY is unset/);
   assert.equal(comment.includes("$0.00"), false);
+});
+
+const vendorRejected = (dates) => ({
+  dayStatus: Object.fromEntries(dates.map((d) => [d, {
+    status: 400,
+    kind: "invalid_vendor_number",
+    error: "400 PARAMETER_ERROR.INVALID A parameter has an invalid value: Invalid vendor number specified. Try again.",
+  }])),
+  rows: [],
+});
+const salesBlock = (rows, dates = ["2026-11-10", "2026-11-11"]) => ({
+  dayStatus: Object.fromEntries(dates.map((d, i) => [d, i ? { status: 404, kind: "empty", empty: true } : { status: 200, kind: "ok", rows: rows.length }])),
+  rows,
+});
+
+test("TKL-1112: subscription reports rejected while SALES works and shows no in-app sales → $0 from SALES, said in plain words", () => {
+  const otherApp = { "Apple Identifier": "6797692942", Title: "Confessional Christianity", "Product Type Identifier": "1F", Units: "3" };
+  const snap = subscriptionSnapshotFromReport(vendorRejected(["2026-11-10"]), targets, "2026-11-11", { sales: salesBlock([otherApp]) });
+  assert.equal(snap.available, true);
+  assert.equal(snap.assumedZero, true);
+  assert.equal(snap.source, "SALES");
+  assert.equal(snap.byProduct.Barbrabell.mrrUSD, 0);
+  assert.equal(snap.byProduct.Remix.mrrUSD, 0);
+  assert.match(snap.reason, /only once .*subscription/i);
+  assert.match(snap.reason, /SALES/);
+  assert.match(snap.reason, /App Store Server API|RevenueCat/);
+  assert.doesNotMatch(snap.reason, /PARAMETER_ERROR/);
+});
+
+test("TKL-1112: SALES shows a Remix subscription but subscription reports are rejected → unknown, with the reason and the alternative source", () => {
+  const remixSub = { "Apple Identifier": "6802880519", Title: "Remix Plus Monthly", "Product Type Identifier": "IAY", Units: "1", "Parent Identifier": "remix" };
+  const snap = subscriptionSnapshotFromReport(vendorRejected(["2026-11-10"]), targets, "2026-11-11", { sales: salesBlock([remixSub]) });
+  assert.equal(snap.available, false);
+  assert.match(snap.reason, /1 in-app purchase unit/);
+  assert.match(snap.reason, /Remix/);
+  assert.match(snap.reason, /App Store Server API|RevenueCat/);
+});
+
+test("TKL-1112: subscription reports rejected and SALES incomplete → stays unknown", () => {
+  const sales = { dayStatus: { "2026-11-10": { status: 500, kind: "error", error: "HTTP 500" } }, rows: [] };
+  const snap = subscriptionSnapshotFromReport(vendorRejected(["2026-11-10"]), targets, "2026-11-11", { sales });
+  assert.equal(snap.available, false);
+  assert.match(snap.reason, /vendor/i);
+});
+
+test("TKL-1112: the SALES fallback does not apply to other subscription errors", () => {
+  const sub = { dayStatus: { "2026-11-10": { status: 404, kind: "error", error: "HTTP 404: Resource not found" } }, rows: [] };
+  const snap = subscriptionSnapshotFromReport(sub, targets, "2026-11-11", { sales: salesBlock([]) });
+  assert.equal(snap.available, false);
+});
+
+test("TKL-1112: secretEnvPaths includes the studio's shared ~/dev/.secrets.env before the worktree .env", () => {
+  const paths = secretEnvPaths("/h", "/repo");
+  assert.ok(paths.includes("/h/dev/.secrets.env"));
+  assert.equal(paths.at(-1), "/repo/.env");
+});
+
+test("TKL-1112: SALES whose latest day is 'not available yet' still backs the $0, dated to the last covered day", () => {
+  const sales = salesBlock([], ["2026-11-09", "2026-11-10"]);
+  sales.dayStatus["2026-11-11"] = { status: 404, kind: "error", error: "404 NOT_FOUND The request expected results but none were found: Report is not available yet. Daily reports for the Americas are available by 5 am Pacific Time" };
+  const snap = subscriptionSnapshotFromReport(vendorRejected(["2026-11-09"]), targets, "2026-11-11", { sales });
+  assert.equal(snap.available, true);
+  assert.equal(snap.date, "2026-11-10");
+  assert.match(snap.reason, /as of 2026-11-10/);
+});
+
+test("TKL-1112: the dashboard comment gives the plain-words App Store reason, not the raw sales error", () => {
+  const reason = "Apple rejects this vendor number for SUBSCRIPTION reports. Alternative source: App Store Server API (per-transaction status) or RevenueCat.";
+  const comment = formatDashboardComment({
+    generatedAt: "Nov 29, 2026",
+    window: { startDate: "2026-10-30", endDate: "2026-11-28" },
+    metrics: {
+      appStore: { available: false, reason },
+      ascEvents: { available: false, reason: "SUBSCRIPTION_EVENT 2026-10-30 HTTP 400 Invalid vendor number" },
+      combinedMrr: combinedMrr({ appStore: { available: false, reason }, stripe: { available: false, status: "missing", reason: "unset" } }),
+    },
+    asc: { finance: { available: true }, sales: { status: "partial", message: "HTTP 400: Invalid vendor number specified.", reports: {} }, catalogs: [] },
+    stripe: { available: false, status: "missing", reason: "unset" },
+  });
+  assert.match(comment, /MRR are UNKNOWN \(Apple rejects this vendor number for SUBSCRIPTION reports/);
+  assert.match(comment, /Subscription events in the window: UNKNOWN \(Apple serves no SUBSCRIPTION_EVENT report/);
 });
