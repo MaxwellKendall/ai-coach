@@ -18,11 +18,10 @@ struct WinsScreen: View {
         let groups = Self.groups(wins, thisWeek: thisWeek)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text("\(wins.count) so far\(groups.first?.title.hasPrefix("THIS") == true ? " · \(groups[0].wins.count) this week" : "")")
-                    .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 8)
-                ForEach(groups, id: \.title) { group in
+                // TKL-1100 (TKL-1089 design): no "N so far" counter; the week headers carry the list.
+                ForEach(Array(groups.enumerated()), id: \.element.title) { index, group in
                     Text(group.title).font(.footnote.weight(.semibold)).tracking(0.4).foregroundStyle(.secondary)
-                        .padding(.horizontal, 8).padding(.top, 20).padding(.bottom, 8)
+                        .padding(.horizontal, 8).padding(.top, index == 0 ? 4 : 20).padding(.bottom, 8)
                     VStack(spacing: 0) {
                         ForEach(Array(group.wins.enumerated()), id: \.element.key) { index, win in
                             row(win).overlay(alignment: .top) { if index > 0 { Divider().padding(.leading, 70) } }
@@ -36,7 +35,7 @@ struct WinsScreen: View {
         .overlay {
             if wins.isEmpty {
                 ContentUnavailableView("No wins yet", systemImage: "trophy",
-                                       description: Text("Personal bests, goal milestones and full weeks in a row show up here."))
+                                       description: Text(Self.emptyText))
             }
         }
         .navigationTitle("Wins")
@@ -75,7 +74,7 @@ struct WinsScreen: View {
                         Button { sharing = win } label: {
                             Label("Share", systemImage: "square.and.arrow.up").font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 16).frame(minHeight: 40)
-                                .foregroundStyle(Color(.systemBackground)).background(Color.primary, in: .capsule)
+                                .foregroundStyle(Plate.current.onAccent).background(Plate.current.accent, in: .capsule)
                         }
                         .buttonStyle(.plain)
                     }
@@ -93,6 +92,9 @@ struct WinsScreen: View {
         case .streak: "chart.bar.fill"
         }
     }
+
+    /// TKL-1100: what earns a win, for the empty list.
+    static let emptyText = "Personal bests, goal milestones and full weeks in a row land here, each with a card to share."
 
     struct Group { var title: String; var wins: [WinItem] }
 

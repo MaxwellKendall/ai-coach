@@ -75,12 +75,24 @@ struct GoalCard: View {
         if let now { started(from: from, now: now, pace: pace) } else { unstarted }
     }
 
+    /// TKL-1100 (TKL-1089 design): an untested goal says so, says what starts its line, and offers the test.
+    static func untested(_ option: GoalOption) -> (status: String, line: String, action: String) {
+        switch option.measure {
+        case .body: ("No weigh-in yet", "Log a weigh-in and the line starts here.", "Log a weigh-in")
+        case .time: ("Not tested yet", "Do a timed run and the line starts here.", "Test it")
+        case .load, .reps: ("Not tested yet", "Do a test set and the line starts here.", "Test it")
+        }
+    }
+
     /// FIT-350: nothing yet says where they start: the target, and the way to a first number.
     private var unstarted: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let words = Self.untested(option)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(option.name).font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
+                Text(words.status).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 9).padding(.vertical, 3).background(Color.fill, in: .capsule)
                 more
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -91,11 +103,15 @@ struct GoalCard: View {
             .font(.display(34, weight: .bold, design: .rounded))
             .monospacedDigit()
             .padding(.top, 6)
-            Text(option.measure == .body ? "Log a weigh-in to see where you start."
-                 : "Log the lift, or record a test, to see where you start.")
-                .font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
+            Text(words.line).font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
             if let by = goal.setBy { Text("Set by \(by)").font(.footnote).foregroundStyle(.secondary).padding(.top, 2) }
-            updateButton
+            Button(action: update) {
+                Text(words.action).font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .padding(.top, 14)
+            .accessibilityHint(option.measure == .body ? "Log a weigh-in" : "Record a test: a max, reps or a timed run")
             if let next {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Next chance").foregroundStyle(.secondary)

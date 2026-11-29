@@ -84,22 +84,36 @@ struct WeeklyReviewScreen: View {
                 Text(paragraph).font(.body).lineSpacing(3).padding(.top, 10).transition(.opacity)
                 Text("Written on this iPhone from the numbers below.").font(.caption).foregroundStyle(.tertiary).padding(.top, 8)
             } else if !pro.active && LanguageModel.isAvailable {
+                // TKL-1100 (TKL-1089 design): the row names what Lifter Pro writes, not a coach's take.
                 Button { paywall = true } label: {
-                    HStack {
-                        Text("Your coach's take on this week").font(.body)
-                        Spacer()
-                        Text("Pro").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.proRow.title).font(.subheadline.weight(.semibold))
+                            Text(Self.proRow.detail).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        ProPill(title: Self.proRow.plan)
                     }
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
+                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                    .background(Color.fill, in: .rect(cornerRadius: 16))
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 6)
+                .accessibilityLabel("\(Self.proRow.title), \(Self.proRow.plan)")
+                .accessibilityHint(Self.proRow.detail)
+                .padding(.top, 14)
             }
         }
         .padding(.horizontal, 8)
     }
+
+    /// TKL-1100: the written review is Lifter Pro's; the row says what it is and which plan.
+    static let proRow = (title: "A written review of this week", detail: "What went well, what slipped, what next week changes",
+                         plan: "Lifter Pro")
 
     /// "WEEK 8 OF 16 · SEP 28 – OCT 4".
     private var caption: String {
