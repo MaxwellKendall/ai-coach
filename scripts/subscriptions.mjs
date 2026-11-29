@@ -434,8 +434,42 @@ function isUnsupportedTerritory(error) {
   return detail.includes("not available") || detail.includes("not supported") || detail.includes("ineligible");
 }
 
-/** Create or update what the plan names. Refuses a dry-run client. Does not delete products. */
-export async function applySubscriptionPlan(client, plan, { appId, groupIds: knownGroups = new Map(), screenshots = true } = {}) {
+const COPY_ACTIONS = new Set(["updateName", "setReviewNote", "setLocalization"]);
+const PRICE_ACTIONS = new Set(["setPrice", "setIntro"]);
+
+/**
+ * The attributes App Store Connect refused with 409 ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE, upper-cased
+ * (["NAME", "DESCRIPTION"]), or null for any other error (TKL-1129).
+ */
+export function lockedFields(error) {
+  if (error?.status !== 409) return null;
+  const errors = (error.body?.errors || []).filter((item) => String(item.code || "").includes("UNMODIFIABLE"));
+  if (!errors.length) return null;
+  const fields = errors.map((item) => {
+    const pointer = item.source?.pointer?.split("/").pop();
+    const quoted = String(item.detail || "").match(/attribute '([^']+)'/i)?.[1];
+    return String(pointer || quoted || "unknown").toUpperCase();
+  });
+  return [...new Set(fields)];
+}
+
+/**
+ * The plan without price, offer or product-creation writes, for a release that reuses a processed build
+ * (`--build N`, TKL-1129). A product that does not exist yet is left out with a warning.
+ */
+export function withoutPriceChanges(plan) {
+  const missing = new Set(plan.actions.filter((action) => action.type === "createProduct").map((action) => action.productId));
+  const actions = plan.actions.filter((action) => !PRICE_ACTIONS.has(action.type) && !missing.has(action.productId));
+  const warnings = [...(plan.warnings || []), ...[...missing].map((id) => `${id} is not created when reusing a build; run npm run release -- products first.`)];
+  return { ...plan, actions, warnings };
+}
+
+/**
+ * Create or update what the plan names. Refuses a dry-run client. Does not delete products.
+ * Copy that App Store Connect refuses as unmodifiable (409) is kept as it is and pushed onto `locked`
+ * when that array is given, and the rest of the plan still runs (TKL-1129).
+ */
+export async function applySubscriptionPlan(client, plan, { appId, groupIds: knownGroups = new Map(), screenshots = true, locked } = {}) {
   if (client.dryRun) throw new Error("Refusing to change subscriptions during a dry run.");
   const productIds = new Map();
   const groupIds = new Map(knownGroups);
@@ -486,25 +520,36 @@ export async function applySubscriptionPlan(client, plan, { appId, groupIds: kno
       continue;
     }
     const id = action.id || productIds.get(action.productId);
-    if (action.type === "updateName") {
-      await client.patch(`/v1/subscriptions/${id}`, {
-        data: { type: "subscriptions", id, attributes: { name: action.name } },
-      });
-    } else if (action.type === "setReviewNote") {
-      await client.patch(`/v1/subscriptions/${id}`, {
-        data: { type: "subscriptions", id, attributes: { reviewNote: action.reviewNote } },
-      });
-    } else if (action.type === "setPrice") {
-      await setUsaPrice(client, id, action);
-    } else if (action.type === "setIntro") {
-      await setIntro(client, id, action);
-    } else if (action.type === "setLocalization") {
-      await writeLocalization(client, id, action);
-    } else if (action.type === "setScreenshot") {
-      await uploadScreenshot(client, id, action.screenshot);
+    try {
+      await applyProductAction(client, id, action);
+    } catch (error) {
+      const fields = COPY_ACTIONS.has(action.type) && Array.isArray(locked) ? lockedFields(error) : null;
+      if (!fields) throw error;
+      console.log(`Kept the App Store copy of ${action.productId}: ${fields.join(", ")} cannot be modified now.`);
+      locked.push({ productId: action.productId, action: action.type, fields });
     }
   }
   return productIds;
+}
+
+async function applyProductAction(client, id, action) {
+  if (action.type === "updateName") {
+    await client.patch(`/v1/subscriptions/${id}`, {
+      data: { type: "subscriptions", id, attributes: { name: action.name } },
+    });
+  } else if (action.type === "setReviewNote") {
+    await client.patch(`/v1/subscriptions/${id}`, {
+      data: { type: "subscriptions", id, attributes: { reviewNote: action.reviewNote } },
+    });
+  } else if (action.type === "setPrice") {
+    await setUsaPrice(client, id, action);
+  } else if (action.type === "setIntro") {
+    await setIntro(client, id, action);
+  } else if (action.type === "setLocalization") {
+    await writeLocalization(client, id, action);
+  } else if (action.type === "setScreenshot") {
+    await uploadScreenshot(client, id, action.screenshot);
+  }
 }
 
 /** Which review-submission items still need adding. An item already on the open submission is left there. */

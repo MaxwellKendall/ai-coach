@@ -13,6 +13,8 @@ import { xcodeCommand } from "./xcode-run.mjs";
 import {
   EDITABLE_VERSION_STATES,
   archiveArgs,
+  findProcessedBuild,
+  keptCopyLines,
   checkListing,
   stopsBeforeBuild,
   bumpBuildNumber,
@@ -37,6 +39,7 @@ import {
   paidAgreementStatus,
   planSubscriptions,
   withTiers,
+  withoutPriceChanges,
 } from "./subscriptions.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -44,13 +47,24 @@ const checkpointCommand = process.env.RELEASE_UPLOAD_CHECKPOINT;
 process.chdir(root);
 loadSecrets(root); // TKL-1003: the repo .env first, then the studio's shared ~/dev/.secrets.env
 
-const { dryRun, submit, products, help } = parseArgs(process.argv.slice(2));
+let parsed;
+try {
+  parsed = parseArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+const { dryRun, submit, products, help, build: reuseBuild } = parsed;
 if (help) {
-  console.log("npm run release [--dry-run] [submit|products]\n\nStops with a version ready for review. submit sends it to App Review.\nproducts writes the subscriptions in appstore/subscriptions.json and stops. No build, listing, invites, screenshots, or submission.\n--dry-run changes nothing in App Store Connect, prod, or git.");
+  console.log("npm run release [--dry-run] [--build N] [submit|products]\n\nStops with a version ready for review. submit sends it to App Review.\nproducts writes the subscriptions in appstore/subscriptions.json and stops. No build, listing, invites, screenshots, or submission.\n--build N reuses processed TestFlight build N: no bump, archive or upload, and no price or offer writes.\n--dry-run changes nothing in App Store Connect, prod, or git.");
   process.exit(0);
 }
 if (products && submit) {
   console.error("products does not submit. Run it without submit.");
+  process.exit(1);
+}
+if (products && reuseBuild) {
+  console.error("products does not use a build. Run it without --build.");
   process.exit(1);
 }
 
@@ -82,6 +96,8 @@ const notReady = [];
 const unlanded = [];
 let subscriptionPlan;
 let subscriptionGroupIds;
+// Subscription copy App Store Connect refused as unmodifiable (409): reported, not a failure (TKL-1129).
+let keptCopy = [];
 function fail(message, { blocksUpload = true } = {}) {
   const text = redact(message, hidden);
   failures.add(text, { blocksUpload });
@@ -173,7 +189,19 @@ if (store && asc) {
   }
 }
 
-if (!dryRun && !failures.blocksUpload()) {
+if (reuseBuild) {
+  // TKL-1129: prepare the listing with a build that is already processed, without another TestFlight upload.
+  buildNumber = reuseBuild;
+  console.log(`\nReusing build ${reuseBuild}: no bump, archive or upload.`);
+  if (store && asc) {
+    try {
+      store.uploadedBuildId = await findProcessedBuild(asc, store.app.id, reuseBuild);
+      console.log(`Build ${reuseBuild} is VALID (${store.uploadedBuildId}).`);
+    } catch (error) {
+      fail(`Build: ${error.message}`);
+    }
+  }
+} else if (!dryRun && !failures.blocksUpload()) {
   const bumped = bumpBuildNumber(readFileSync("project.yml", "utf8"));
   writeFileSync("project.yml", bumped.yaml);
   buildNumber = bumped.to;
@@ -190,7 +218,7 @@ if (!dryRun && !failures.blocksUpload()) {
   console.log(`\nBuild number stays ${buildNumber}${dryRun ? " (dry run does not bump or commit)." : "."}`);
 }
 
-if (!dryRun && !failures.blocksUpload()) {
+if (!reuseBuild && !dryRun && !failures.blocksUpload()) {
   // Record the upload and land the bump before polling: a successful upload uses up the build number.
   const archiveSha = git(["rev-parse", "HEAD"]);
   const uploaded = await uploadLandPoll({
@@ -213,7 +241,7 @@ if (!dryRun && !failures.blocksUpload()) {
   else if (uploaded.landing) unlanded.push(scrub(uploaded.landing.message));
   if (uploaded.error) fail(uploaded.error);
   else store.uploadedBuildId = uploaded.buildId;
-} else {
+} else if (!reuseBuild) {
   console.log("\nWould archive and upload with xcodebuild, signed by the Xcode account on this Mac:");
   console.log(`  xcodebuild ${archiveArgs().join(" ")}`);
   console.log(`  xcodebuild ${exportArgs().join(" ")}`);
@@ -222,7 +250,7 @@ if (!dryRun && !failures.blocksUpload()) {
 
 if (subscriptionPlan) {
   try {
-    await applyStoreSubscriptions(asc, subscriptionPlan, store.app.id);
+    await applyStoreSubscriptions(asc, subscriptionPlan, store.app.id, { buildNumber, buildId: store.uploadedBuildId });
   } catch (error) {
     fail(`Subscriptions: ${agreementFailure(error)}`, { blocksUpload: false });
   }
@@ -321,6 +349,7 @@ if (submit) {
 
 console.log("\n---");
 console.log(dryRun ? "Dry run complete." : "Release command finished.");
+for (const line of keptCopy) console.log(line);
 if (notReady.length) {
   console.log("Not ready to submit:");
   for (const item of notReady) console.log(`- ${item}`);
@@ -422,7 +451,10 @@ async function prepareSubscriptions(client, appId) {
   assertSubscriptions(catalog);
   const remote = await loadRemote(client, appId);
   const priced = await withTiers(client, catalog, remote);
-  const plan = planSubscriptions(priced, remote, { screenshotExists: (path) => existsSync(path) });
+  const planned = planSubscriptions(priced, remote, { screenshotExists: (path) => existsSync(path) });
+  // --build N: the build is already processed, so this run writes no prices or offers (TKL-1129).
+  const plan = reuseBuild ? withoutPriceChanges(planned) : planned;
+  if (reuseBuild) console.log("\nReusing a build: price, offer and product-creation writes are left out of the plan.");
   const agreement = paidAgreementStatus({ readOk: true });
   console.log(`\n${agreement.message}`);
   console.log(formatPlan(plan).join("\n"));
@@ -438,13 +470,17 @@ async function prepareSubscriptions(client, appId) {
 }
 
 /** Writes the planned subscription changes. Runs after the upload, so a refused write never costs a TestFlight build (TKL-795). */
-async function applyStoreSubscriptions(client, plan, appId) {
+async function applyStoreSubscriptions(client, plan, appId, build) {
   if (dryRun || failures.length) {
     if (!dryRun) console.log("\nSubscriptions were not changed.");
     return;
   }
   console.log("\nWriting subscriptions.");
-  const created = await applySubscriptionPlan(client, plan, { appId, groupIds: subscriptionGroupIds });
+  const locked = [];
+  const created = await applySubscriptionPlan(client, plan, { appId, groupIds: subscriptionGroupIds, locked });
+  // Locked copy (409 UNMODIFIABLE) stays as App Store Connect has it; the listing and build attach still run (TKL-1129).
+  keptCopy = keptCopyLines(locked, build);
+  for (const line of keptCopy) console.log(line);
   for (const item of plan.submit) {
     if (!item.id && created.get(item.productId)) item.id = created.get(item.productId);
   }

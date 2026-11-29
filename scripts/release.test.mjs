@@ -18,15 +18,23 @@ import {
   redact,
   reviewNotes,
   TERMS_LINE,
+  keptCopyLines,
 } from "./release-lib.mjs";
 
 const yaml = readFileSync(new URL("../project.yml", import.meta.url), "utf8");
 
 test("parseArgs accepts submit, products, and --dry-run", () => {
-  assert.deepEqual(parseArgs(["--dry-run"]), { dryRun: true, submit: false, products: false, help: false });
-  assert.deepEqual(parseArgs(["submit"]), { dryRun: false, submit: true, products: false, help: false });
-  assert.deepEqual(parseArgs(["submit", "--dry-run"]), { dryRun: true, submit: true, products: false, help: false });
-  assert.deepEqual(parseArgs(["products", "--dry-run"]), { dryRun: true, submit: false, products: true, help: false });
+  assert.deepEqual(parseArgs(["--dry-run"]), { dryRun: true, submit: false, products: false, help: false, build: null });
+  assert.deepEqual(parseArgs(["submit"]), { dryRun: false, submit: true, products: false, help: false, build: null });
+  assert.deepEqual(parseArgs(["submit", "--dry-run"]), { dryRun: true, submit: true, products: false, help: false, build: null });
+  assert.deepEqual(parseArgs(["products", "--dry-run"]), { dryRun: true, submit: false, products: true, help: false, build: null });
+});
+
+test("parseArgs takes --build N to reuse a processed build (TKL-1129)", () => {
+  assert.equal(parseArgs(["--", "--build", "35"]).build, "35");
+  assert.equal(parseArgs(["--build=35", "--dry-run"]).build, "35");
+  assert.throws(() => parseArgs(["--build"]), /--build needs a build number/);
+  assert.throws(() => parseArgs(["--build", "abc"]), /--build needs a build number/);
 });
 
 test("build number increments and the marketing version is readable", () => {
@@ -244,8 +252,9 @@ test("release uses uploadLandPoll on a real run, so the bump lands before pollin
   const call = source.indexOf("await uploadLandPoll(");
   assert.ok(call > 0, "release.mjs calls uploadLandPoll");
   assert.ok(!/await archiveAndUpload\(buildNumber\);\s*store\.uploadedBuildId = await pollBuild/.test(source), "no poll straight after upload");
-  const realRun = source.lastIndexOf("if (!dryRun && !failures.blocksUpload()) {", call);
-  assert.ok(realRun > 0 && source.indexOf("} else {", realRun) > call, "inside the real-run upload block");
+  // TKL-1129: `--build N` reuses a processed build, so the real-run upload block is also gated on !reuseBuild.
+  const realRun = source.lastIndexOf("if (!reuseBuild && !dryRun && !failures.blocksUpload()) {", call);
+  assert.ok(realRun > 0 && source.indexOf("} else", realRun) > call, "inside the real-run upload block");
 });
 
 test("TKL-450: the listing names the ready programs lifters search for, and the keywords carry them", () => {
@@ -369,4 +378,38 @@ test("resume after a saved upload checkpoint lands the archived bump without usi
   recoverUploadedBump(build, archivedSha, exec);
   assert.equal(writes().length, 5, "a retry with an open PR skips creation");
   assert.equal(current, 20);
+});
+
+// TKL-1129: a 409 UNMODIFIABLE on subscription copy after the upload failed the run, so the listing step
+// ran as a preview and never attached the processed build.
+test("locked subscription copy is reported with the fields, and the processed build stays attached", () => {
+  const lines = keptCopyLines(
+    [{ productId: "com.maxwellkendall.aicoach.pro.monthly", action: "setLocalization", fields: ["NAME", "DESCRIPTION"] }],
+    { buildNumber: "35", buildId: "5aa66366" },
+  );
+  assert.match(lines.join("\n"), /com\.maxwellkendall\.aicoach\.pro\.monthly/);
+  assert.match(lines.join("\n"), /NAME, DESCRIPTION/);
+  assert.match(lines.join("\n"), /build 35 \(5aa66366\)/);
+  assert.deepEqual(keptCopyLines([], { buildNumber: "35", buildId: "b" }), []);
+});
+
+test("release keeps locked copy out of the failures and hands the build to the listing (TKL-1129)", () => {
+  const source = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
+  const apply = source.slice(source.indexOf("async function applyStoreSubscriptions("), source.indexOf("async function readStore("));
+  assert.match(apply, /locked/, "applyStoreSubscriptions collects locked copy");
+  assert.doesNotMatch(apply, /fail\(/, "locked copy is not a failure");
+  assert.match(source, /buildId: store\.uploadedBuildId/, "the listing gets the processed build");
+  const reuse = source.slice(source.indexOf("if (reuseBuild)"), source.indexOf("await uploadLandPoll("));
+  assert.ok(reuse.length > 0, "--build has its own branch before the upload");
+  assert.match(reuse, /findProcessedBuild\(/);
+  assert.match(source, /withoutPriceChanges\(/, "--build writes no prices or offers");
+});
+
+test("findProcessedBuild returns a VALID build and refuses one still processing or missing", async () => {
+  const { findProcessedBuild } = await import("./release-lib.mjs");
+  const client = (rows) => ({ async get(path) { assert.match(path, /filter\[version\]=35/); return { data: rows }; } });
+  assert.equal(await findProcessedBuild(client([{ id: "b35", attributes: { processingState: "VALID", expired: false } }]), "app", "35"), "b35");
+  await assert.rejects(findProcessedBuild(client([{ id: "b35", attributes: { processingState: "PROCESSING" } }]), "app", "35"), /PROCESSING/);
+  await assert.rejects(findProcessedBuild(client([{ id: "b35", attributes: { processingState: "VALID", expired: true } }]), "app", "35"), /expired/);
+  await assert.rejects(findProcessedBuild(client([]), "app", "35"), /No build 35/);
 });

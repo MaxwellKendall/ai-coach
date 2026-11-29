@@ -14,12 +14,41 @@ const LIMITS = { subtitle: 30, description: 4000, promotional: 170, whatsNew: 40
 
 export function parseArgs(argv) {
   const args = argv.filter((a) => a !== "--");
+  let build = null;
+  const at = args.findIndex((a) => a === "--build" || a.startsWith("--build="));
+  if (at >= 0) {
+    build = args[at].includes("=") ? args[at].split("=")[1] : args[at + 1];
+    if (!/^\d+$/.test(build || "")) throw new Error("--build needs a build number, e.g. --build 35.");
+  }
   return {
     dryRun: args.includes("--dry-run"),
     submit: args.includes("submit"),
     products: args.includes("products"),
     help: args.includes("--help") || args.includes("-h"),
+    build,
   };
+}
+
+/** The id of build `number` when it is processed (VALID) and not expired; throws otherwise (`--build N`, TKL-1129). Reads only. */
+export async function findProcessedBuild(client, appId, number) {
+  const found = await client.get(`/v1/builds?filter[app]=${appId}&filter[version]=${encodeURIComponent(number)}&limit=5`);
+  const build = found.data?.[0];
+  if (!build) throw new Error(`No build ${number} on App Store Connect.`);
+  const state = build.attributes?.processingState;
+  if (state !== "VALID") throw new Error(`Build ${number} is ${state}, not VALID.`);
+  if (build.attributes?.expired) throw new Error(`Build ${number} has expired.`);
+  return build.id;
+}
+
+/** What the run says about subscription copy App Store Connect kept locked (409 UNMODIFIABLE). Not a failure (TKL-1129). */
+export function keptCopyLines(locked, { buildNumber, buildId } = {}) {
+  if (!locked?.length) return [];
+  const lines = ["Subscription copy App Store Connect would not change (kept as it is there):"];
+  for (const item of locked) lines.push(`- ${item.productId}: ${item.fields.join(", ")} (${item.action})`);
+  lines.push(buildId
+    ? `The listing still gets build ${buildNumber} (${buildId}); the version can be prepared without another upload.`
+    : "No processed build from this run; reuse one with npm run release -- --build N.");
+  return lines;
 }
 
 export function marketingVersion(yaml) {

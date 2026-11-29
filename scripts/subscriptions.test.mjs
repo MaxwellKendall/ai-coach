@@ -12,6 +12,9 @@ import {
   introNeedsWrite,
   priceNeedsWrite,
   commerceBlock,
+  applySubscriptionPlan,
+  lockedFields,
+  withoutPriceChanges,
 } from "./subscriptions.mjs";
 
 const file = JSON.parse(readFileSync(new URL("../appstore/subscriptions.json", import.meta.url), "utf8"));
@@ -199,4 +202,76 @@ test("a subscription in review gets no copy writes, only a warning that it waits
     assert.equal(plan.warnings.length, 0, "waiting for review is not 'not ready to submit'");
     assert.equal(plan.submit[0].state, state, "it still goes on the submission");
   }
+});
+
+// TKL-1129: after TestFlight 1.0 (35) uploaded, PATCH /v1/subscriptionLocalizations/<id> for Lifter Pro Monthly
+// returned 409 UNMODIFIABLE for NAME and DESCRIPTION, and the run stopped writing subscriptions.
+function unmodifiable(path) {
+  const errors = [
+    { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", title: "An attribute value is not acceptable for the current resource state.", detail: "The attribute 'name' can not be modified.", source: { pointer: "/data/attributes/name" } },
+    { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", title: "An attribute value is not acceptable for the current resource state.", detail: "The attribute 'description' can not be modified." },
+  ];
+  const error = new Error(`PATCH ${path} failed: ${errors.map((e) => `${e.status} ${e.code} ${e.title}: ${e.detail}`).join("; ")}`);
+  error.status = 409;
+  error.body = { errors };
+  return error;
+}
+
+test("lockedFields names the attributes a 409 UNMODIFIABLE refused, and nothing else", () => {
+  assert.deepEqual(lockedFields(unmodifiable("/v1/subscriptionLocalizations/l")), ["NAME", "DESCRIPTION"]);
+  assert.equal(lockedFields({ status: 409, body: { errors: [{ code: "ENTITY_ERROR.ALREADY_EXISTS" }] } }), null);
+  assert.equal(lockedFields({ status: 500, body: {} }), null);
+  assert.equal(lockedFields(new Error("network")), null);
+});
+
+test("a locked subscription localization is kept as it is, and the rest of the plan still runs (TKL-1129)", async () => {
+  const calls = [];
+  const client = {
+    dryRun: false,
+    async patch(path, body) {
+      calls.push(`PATCH ${path}`);
+      if (path === "/v1/subscriptionLocalizations/044be73f") throw unmodifiable(path);
+      return { data: body.data };
+    },
+    async post(path) { calls.push(`POST ${path}`); return { data: { id: "x" } }; },
+    async get() { return { data: [] }; },
+  };
+  const plan = {
+    actions: [
+      { type: "setLocalization", id: "m", productId: "com.maxwellkendall.aicoach.pro.monthly", localizationId: "044be73f", localizationName: "Lifter Pro", localizationDescription: "A week designed around how last week went" },
+      { type: "setReviewNote", id: "m", productId: "com.maxwellkendall.aicoach.pro.monthly", reviewNote: "note" },
+    ],
+  };
+  const locked = [];
+  const created = await applySubscriptionPlan(client, plan, { appId: "app", locked });
+  assert.ok(created instanceof Map);
+  assert.deepEqual(locked, [{ productId: "com.maxwellkendall.aicoach.pro.monthly", action: "setLocalization", fields: ["NAME", "DESCRIPTION"] }]);
+  assert.deepEqual(calls, ["PATCH /v1/subscriptionLocalizations/044be73f", "PATCH /v1/subscriptions/m"], "the review note is still written");
+});
+
+test("a 409 that is not UNMODIFIABLE, or a price write, still stops the plan", async () => {
+  const client = {
+    dryRun: false,
+    async patch() { const e = new Error("409 conflict"); e.status = 409; e.body = { errors: [{ status: "409", code: "ENTITY_ERROR.STATE_INVALID" }] }; throw e; },
+  };
+  await assert.rejects(applySubscriptionPlan(client, { actions: [{ type: "updateName", id: "m", productId: "p", name: "n" }] }, { locked: [] }), /409 conflict/);
+});
+
+test("reusing a build drops every price and offer write from the plan (TKL-1129)", () => {
+  const plan = {
+    actions: [
+      { type: "setPrice", id: "m", productId: "a", priceUSD: 5.99 },
+      { type: "setIntro", id: "m", productId: "a" },
+      { type: "setLocalization", id: "m", productId: "a" },
+      { type: "createProduct", productId: "b", group: "g" },
+      { type: "setPrice", productId: "b" },
+      { type: "setLocalization", productId: "b" },
+      { type: "setScreenshot", id: "m", productId: "a" },
+    ],
+    warnings: [], submit: [], deferred: [],
+  };
+  const kept = withoutPriceChanges(plan);
+  assert.deepEqual(kept.actions.map((a) => `${a.type} ${a.productId}`), ["setLocalization a", "setScreenshot a"]);
+  assert.ok(kept.warnings.some((line) => line.includes("b") && /not created/.test(line)));
+  assert.equal(plan.actions.length, 7, "the original plan is not changed");
 });
