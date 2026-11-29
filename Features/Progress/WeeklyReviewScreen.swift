@@ -99,7 +99,7 @@ struct WeeklyReviewScreen: View {
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-                    .background(Color.fill, in: .rect(cornerRadius: 16))
+                    .background(Color.fill, in: .rect(cornerRadius: 18))
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)

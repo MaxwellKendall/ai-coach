@@ -89,8 +89,7 @@ struct HistoryScreen: View {
         } label: {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    (Text(Self.date(day.date)).foregroundStyle(Color.inkMuted)
-                        + (pr ? Text(" · ").foregroundStyle(Color.inkMuted) + Text("PR").fontWeight(.semibold).foregroundStyle(Color.good) : Text("")))
+                    Text("\(Text(Self.date(day.date)).foregroundStyle(Color.inkMuted))\(Text(pr ? " · " : "").foregroundStyle(Color.inkMuted))\(Text(pr ? "PR" : "").fontWeight(.semibold).foregroundStyle(Color.good))")
                         .font(.footnote)
                     Text(TodayScreen.title(lifts: day.lifts.map { names[$0.exercise] ?? $0.exercise })).font(.headline)
                         .multilineTextAlignment(.leading)
