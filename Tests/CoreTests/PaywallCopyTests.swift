@@ -33,7 +33,7 @@ struct PaywallCopyTests {
 
     @Test func underTheButtonIsWhatHappensNext() {
         #expect(PaywallCopy.underButton(plan: .lifter, trialDays: 14, price: "$39.99", yearly: true, signedOut: false)
-            == "Then $39.99/year. Cancel any time before day 14.")
+            == "Then $39.99/year. Cancel at least 24 hours before the trial ends.")
         #expect(PaywallCopy.underButton(plan: .coach, trialDays: nil, price: "$19.99", yearly: false, signedOut: false)
             == "Renews automatically. Cancel any time.")
         #expect(PaywallCopy.underButton(plan: .coach, trialDays: nil, price: "$19.99", yearly: false, signedOut: true)
@@ -53,13 +53,47 @@ struct PaywallCopyTests {
     // MARK: With the plan
 
     @Test func aSubscribersStatusSaysWhenItEndsOrRenews() {
-        #expect(PaywallCopy.status(.init(trialEnds: "Dec 11", reminder: "Dec 9", price: "$39.99/year"))
+        #expect(PaywallCopy.status(.init(trialEnds: "Dec 11", reminder: "Dec 9", price: "$39.99/year", autoRenews: true))
             == "Free trial · ends Dec 11. Then $39.99/year. We remind you Dec 9.")
-        #expect(PaywallCopy.status(.init(trialEnds: "Dec 11", price: "$39.99/year")) == "Free trial · ends Dec 11. Then $39.99/year.")
-        #expect(PaywallCopy.status(.init(renews: "Dec 27", price: "$19.99/month")) == "Renews Dec 27 at $19.99/month.")
+        #expect(PaywallCopy.status(.init(trialEnds: "Dec 11", price: "$39.99/year", autoRenews: true)) == "Free trial · ends Dec 11. Then $39.99/year.")
+        #expect(PaywallCopy.status(.init(until: "Dec 27", price: "$19.99/month", autoRenews: true)) == "Renews Dec 27 at $19.99/month.")
         #expect(PaywallCopy.status(.init(web: true)) == "Bought on barbrabell.com.")
         #expect(PaywallCopy.status(.init(giftUntil: "Nov 27, 2027")) == "A gift, until Nov 27, 2027.")
         #expect(PaywallCopy.status(.init()) == "On your account.")
+    }
+
+    /// TKL-1099 verify: auto-renew off in Settings means no "Renews", no price as if it were due, no reminder.
+    @Test func withAutoRenewOffNothingIsSaidToBeCharged() {
+        let paid = PaywallCopy.status(.init(until: "Dec 27", price: "$19.99/month", autoRenews: false))
+        #expect(paid == "Ends Dec 27. Auto-renew is off, so nothing more is charged.")
+        let trial = PaywallCopy.status(.init(trialEnds: "Dec 11", reminder: "Dec 9", price: "$39.99/year", autoRenews: false))
+        #expect(trial == "Free trial · ends Dec 11. Auto-renew is off, so nothing is charged.")
+        for said in [paid, trial] {
+            #expect(!said.contains("Renews"))
+            #expect(!said.contains("$"))
+            #expect(!said.contains("remind"))
+        }
+    }
+
+    /// Renewal not known yet (the App Store hasn't answered): the date, and no claim about a charge.
+    @Test func withRenewalUnknownOnlyTheDateIsSaid() {
+        #expect(PaywallCopy.status(.init(until: "Dec 27", price: "$19.99/month")) == "Active until Dec 27.")
+        #expect(PaywallCopy.status(.init(trialEnds: "Dec 11", price: "$39.99/year")) == "Free trial · ends Dec 11.")
+    }
+
+    /// TKL-1099 verify: the reminder is said only when it's scheduled (a declined permission schedules none).
+    @Test func theReminderIsSaidOnlyWhenScheduled() {
+        #expect(!PaywallCopy.status(.init(trialEnds: "Dec 11", reminder: nil, price: "$39.99/year", autoRenews: true)).contains("remind"))
+    }
+
+    /// TKL-1099 verify: every trial line gives Apple's deadline, 24 hours before the trial ends, as the terms do.
+    @Test func theTrialCancelDeadlineIs24HoursBeforeItEnds() {
+        let under = PaywallCopy.underButton(plan: .lifter, trialDays: 14, price: "$39.99", yearly: true, signedOut: false)
+        let last = PaywallView.timeline(trialDays: 14, price: "$39.99/year").last?.what ?? ""
+        for said in [under, last] {
+            #expect(said.contains("24 hours before"), "\(said)")
+            #expect(!said.contains("any time before"), "\(said)")
+        }
     }
 
     @Test func redosLeftCountTheWeeksDesigns() {

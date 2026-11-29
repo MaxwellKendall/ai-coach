@@ -41,6 +41,24 @@ final class PaywallStatesUITests: XCTestCase {
         save(coach, "paywall-coach-active")
     }
 
+    /// TKL-1099 verify: auto-renew off says nothing is charged; no pending reminder (permission declined) promises none.
+    @MainActor func testTrialStatusSaysOnlyWhatsTrue() throws {
+        let off = launch(["-paywall", "lifter", "-pro", "YES", "-trialDaysLeft", "5", "-autoRenews", "NO"])
+        let offStatus = off.staticTexts["paywall.status"]
+        XCTAssertTrue(offStatus.waitForExistence(timeout: 15))
+        XCTAssertTrue(offStatus.label.contains("Auto-renew is off, so nothing is charged."), offStatus.label)
+        XCTAssertFalse(offStatus.label.contains("Then"), offStatus.label)
+        XCTAssertFalse(offStatus.label.contains("remind"), offStatus.label)
+        save(off, "paywall-lifter-autorenew-off")
+        let on = launch(["-paywall", "lifter", "-pro", "YES", "-trialDaysLeft", "5", "-autoRenews", "YES"])
+        let onStatus = on.staticTexts["paywall.status"]
+        XCTAssertTrue(onStatus.waitForExistence(timeout: 15))
+        XCTAssertTrue(onStatus.label.hasPrefix("Free trial · ends"), onStatus.label)
+        // Nothing was scheduled in this run (no permission asked or given), so no reminder is promised.
+        XCTAssertFalse(onStatus.label.contains("remind"), onStatus.label)
+        save(on, "paywall-lifter-trial")
+    }
+
     /// First launch: freemium's plan is ready and free; hard mode keeps its copy and no way past.
     @MainActor func testFirstLaunch() throws {
         let free = launch(["-paywall", "start", "-monetization", "freemium", "-trialEligible", "YES"])

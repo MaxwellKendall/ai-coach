@@ -31,7 +31,7 @@ enum PaywallCopy {
 
     nonisolated static func underButton(plan: StoreProducts.Plan, trialDays: Int?, price: String, yearly: Bool, signedOut: Bool) -> String {
         if signedOut { return "Sign in first, so \(plan.name) is on your account: in the app, on the web and in Claude." }
-        if let trialDays { return "Then \(price)/\(yearly ? "year" : "month"). Cancel any time before day \(trialDays)." }
+        if trialDays != nil { return "Then \(price)/\(yearly ? "year" : "month"). Cancel at least 24 hours before the trial ends." }
         return "Renews automatically. Cancel any time."
     }
 
@@ -46,11 +46,16 @@ enum PaywallCopy {
     // MARK: With the plan
 
     /// What a subscriber's status card says: the trial's end and reminder, the renewal, or where it came from.
+    /// `autoRenews` is StoreKit's verified renewal info: only `true` says a charge is coming; `false` (turned off in
+    /// Settings) says nothing more is charged; `nil` (not known) gives the date alone. `reminder` is set only from a
+    /// notification that's actually pending.
     struct Status: Equatable {
         var trialEnds: String?
         var reminder: String?
-        var renews: String?
+        /// A paid period's end: its renewal when `autoRenews`.
+        var until: String?
         var price: String?
+        var autoRenews: Bool?
         var web = false
         var giftUntil: String?
     }
@@ -58,11 +63,18 @@ enum PaywallCopy {
     nonisolated static func status(_ s: Status) -> String {
         if let trialEnds = s.trialEnds {
             var said = "Free trial · ends \(trialEnds)."
-            if let price = s.price { said += " Then \(price)." }
+            if s.autoRenews == false { return said + " Auto-renew is off, so nothing is charged." }
+            if s.autoRenews == true, let price = s.price { said += " Then \(price)." }
             if let reminder = s.reminder { said += " We remind you \(reminder)." }
             return said
         }
-        if let renews = s.renews { return s.price.map { "Renews \(renews) at \($0)." } ?? "Renews \(renews)." }
+        if let until = s.until {
+            switch s.autoRenews {
+            case true?: return s.price.map { "Renews \(until) at \($0)." } ?? "Renews \(until)."
+            case false?: return "Ends \(until). Auto-renew is off, so nothing more is charged."
+            case nil: return "Active until \(until)."
+            }
+        }
         if s.web { return "Bought on barbrabell.com." }
         if let giftUntil = s.giftUntil { return "A gift, until \(giftUntil)." }
         return "On your account."

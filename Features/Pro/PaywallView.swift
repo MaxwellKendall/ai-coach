@@ -28,6 +28,10 @@ struct PaywallView: View {
     @State private var message: String?
     @State private var signingIn = false
     @State private var managing = false
+    /// StoreKit's verified renewal info for the plan's subscription; nil until known (TKL-1099 verify).
+    @State private var autoRenews: Bool?
+    /// The reminder actually pending, not one worked out from the trial's end.
+    @State private var reminder: Date?
 
     private var product: Product? { products.first { $0.id == selected } ?? products.first }
     private var yearly: Product? { products.first { $0.id == plan.yearly } }
@@ -68,6 +72,8 @@ struct PaywallView: View {
         .tint(Plate.current.accent)
         .accessibilityIdentifier("paywall.\(plan.rawValue)")
         .task { await load() }
+        // Again after Apple's sheet closes: auto-renew may have been turned off there.
+        .task(id: managing) { if !managing { await loadStatus() } }
         .sheet(isPresented: $signingIn) {
             SignInSheet(reason: "Sign in first, so \(plan.name) is on your account: in the app, on the web and in Claude.")
                 .presentationDetents([.medium])
@@ -166,14 +172,24 @@ struct PaywallView: View {
     private var bySource: String? { pro.sources[plan] }
     private var onWeb: Bool { !pro.inAppStore(plan) && bySource == "stripe" }
 
+    private var trialEnds: Date? {
+        #if DEBUG
+        // `-trialDaysLeft N`: in a trial ending in N days, for PaywallStatesUITests (only this page sees it).
+        if let days = UserDefaults.standard.object(forKey: "trialDaysLeft") as? Int ?? Int(UserDefaults.standard.string(forKey: "trialDaysLeft") ?? "") {
+            return Date.now.addingTimeInterval(Double(days) * 24 * 3600)
+        }
+        #endif
+        return pro.trialEnds
+    }
+
     private var status: PaywallCopy.Status {
         let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
         let entitled = entitlement
         let price = entitled.flatMap { e in products.first { $0.id == e.productID } }.map(Self.price)
-        if plan == .lifter, let ends = pro.trialEnds {
-            return .init(trialEnds: ends.formatted(day), reminder: Pro.reminderDate(trialEnds: ends)?.formatted(day), price: price)
+        if plan == .lifter, let ends = trialEnds {
+            return .init(trialEnds: ends.formatted(day), reminder: reminder?.formatted(day), price: price, autoRenews: autoRenews)
         }
-        if let expires = entitled?.expires { return .init(renews: expires.formatted(day), price: price) }
+        if let expires = entitled?.expires { return .init(until: expires.formatted(day), price: price, autoRenews: autoRenews) }
         if onWeb { return .init(web: true) }
         if plan == .lifter, let gift = pro.giftUntil, gift > .now { return .init(giftUntil: gift.formatted(.dateTime.month(.abbreviated).day().year())) }
         return .init()
@@ -298,6 +314,31 @@ struct PaywallView: View {
         pro.trialEligible = trialEligible
         eligibilityKnown = true
         if !trialEligible { ended = await Self.lastEnded(plan) }
+    }
+
+    /// Whether the subscription renews, and the reminder that's really scheduled, for the status page.
+    private func loadStatus() async {
+        reminder = plan == .lifter ? await Pro.scheduledReminder() : nil
+        #if DEBUG
+        // `-autoRenews NO`: auto-renew turned off in Settings, for PaywallStatesUITests.
+        if UserDefaults.standard.object(forKey: "autoRenews") != nil {
+            autoRenews = UserDefaults.standard.bool(forKey: "autoRenews")
+            return
+        }
+        #endif
+        autoRenews = await Self.willAutoRenew(entitlement?.productID)
+    }
+
+    /// From the subscription group's verified statuses: the one for this product's latest transaction.
+    private static func willAutoRenew(_ productID: String?) async -> Bool? {
+        guard let productID, let product = try? await Product.products(for: [productID]).first,
+              let statuses = try? await product.subscription?.status else { return nil }
+        for status in statuses {
+            guard case .verified(let transaction) = status.transaction, transaction.productID == productID,
+                  case .verified(let renewal) = status.renewalInfo else { continue }
+            return renewal.willAutoRenew
+        }
+        return nil
     }
 
     /// When this Apple Account's last subscription to the plan ended, if it has.
@@ -433,6 +474,6 @@ struct PaywallView: View {
     nonisolated static func timeline(trialDays: Int, plan: String = "Lifter Pro", price: String = "the plan's price") -> [(day: String, what: String)] {
         [("Today", "Your next week is designed around how this one went."),
          ("Day \(trialDays - 2)", "A reminder that the trial is ending."),
-         ("Day \(trialDays)", "\(plan) begins at \(price). Cancel any time before, in Settings.")]
+         ("Day \(trialDays)", "\(plan) begins at \(price). Cancel at least 24 hours before, in Settings.")]
     }
 }
