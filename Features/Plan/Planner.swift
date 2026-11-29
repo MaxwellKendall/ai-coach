@@ -104,7 +104,7 @@ enum Planner {
     }
 
     /// FIT-426: redesigns on request (TKL-846: "Redo this/next week with AI") on top of the automatic design: at most 3 a week.
-    static let redesignsPerWeek = 2
+    nonisolated static let redesignsPerWeek = 2
 
     /// FIT-426: whether a week can be designed again on request: not a coach's week, and under the cap. A week not
     /// saved yet can.

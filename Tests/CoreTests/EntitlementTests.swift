@@ -122,7 +122,7 @@ struct EntitlementTests {
     @Test func lifterPaywallLeadsWithTheDesignedWeek() {
         #expect(PaywallView.lifterHeadline == "A week designed around how last week went.")
         #expect(PaywallView.lifterSubhead.contains("why"))
-        #expect(PaywallView.benefits(.lifter).first?.title == "A week designed around how last week went")
+        #expect(PaywallView.benefits(.lifter).first?.title == "Plan or redo a week with AI")  // TKL-1089's approved design
         #expect(!PaywallView.lifterHeadline.contains("$"))
     }
 

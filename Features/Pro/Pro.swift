@@ -297,8 +297,9 @@ final class Pro {
             content.body = "Lifter Pro renews on \(trialEnds.formatted(.dateTime.month(.wide).day())). To cancel, go to Settings › Apple Account › Subscriptions."
         } else if !access.lifterInStore, let giftUntil, let reminder = Self.giftReminderDate(until: giftUntil) {
             date = reminder
-            content.title = "Your gift of Pro ends in 2 weeks"
-            content.body = "It runs until \(giftUntil.formatted(.dateTime.month(.wide).day())). Subscribe in the app to keep your coach planning."
+            let said = PaywallCopy.giftReminder(until: giftUntil.formatted(.dateTime.month(.wide).day()))
+            content.title = said.title
+            content.body = said.body
         } else {
             return
         }
