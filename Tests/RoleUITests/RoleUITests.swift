@@ -195,24 +195,24 @@ final class RoleUITests: XCTestCase {
             XCTAssertEqual(tabs(app), athlete)
             openTab(app, "Program")
             let button = app.buttons["program.planThisWeek"]
-            let caption = app.staticTexts["program.planThisWeek.caption"]
+            // TKL-1100: the row says what the AI uses, and its dots what's left; its caption is the row's value.
             XCTAssertTrue(button.waitForExistence(timeout: 10), "This week's card has no Plan this week with AI")
             XCTAssertEqual(button.label, "Plan this week with AI")
-            XCTAssertEqual(caption.label, "Then 2 redos this week if you want changes")
+            XCTAssertEqual(button.value as? String, "From what you logged, your goal and your gym")
             shot(app, "redo-plan-\(appearance)")
             button.tap()
-            XCTAssertTrue(waitFor(caption, label: "2 redos left this week · logged days stay"), "Planning didn't leave 2 redos: \(caption.label)")
+            XCTAssertTrue(waitFor(button, value: "2 redos left · logged days stay"), "Planning didn't leave 2 redos: \(String(describing: button.value))")
             XCTAssertEqual(button.label, "Redo this week with AI")
             XCTAssertFalse(app.buttons["paywall.buy"].exists, "A Pro lifter saw the paywall")
             XCTAssertTrue(app.buttons["program.day"].firstMatch.exists, "The planned week shows no days")
             shot(app, "redo-two-left-\(appearance)")
             button.tap()
-            XCTAssertTrue(waitFor(caption, label: "1 redo left this week · logged days stay"), "A redo didn't drop the count: \(caption.label)")
+            XCTAssertTrue(waitFor(button, value: "1 redo left · logged days stay"), "A redo didn't drop the count: \(String(describing: button.value))")
             shot(app, "redo-one-left-\(appearance)")
             button.tap()
             let capped = app.staticTexts["program.planThisWeek.capped"]
             XCTAssertTrue(capped.waitForExistence(timeout: 15), "At the cap the card doesn't say so")
-            XCTAssertEqual(capped.label, "No redos left this week. 3 AI designs a week is the most; this one stays as planned.")
+            XCTAssertEqual(capped.label, "No redos left this week. Three AI designs a week is the most; this one stays as planned.")
             XCTAssertFalse(button.exists, "At the cap the button is still there")
             shot(app, "redo-capped-\(appearance)")
             app.terminate()
@@ -231,18 +231,17 @@ final class RoleUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 1)
         }
         XCTAssertTrue(button.waitForExistence(timeout: 10) && button.isHittable, "Next week's card has no AI button")
-        let caption = app.staticTexts["program.planNextWeek.caption"]
         XCTAssertEqual(button.label, "Plan next week with AI")
-        XCTAssertEqual(caption.label, "Then 2 redos for next week if you want changes")
+        XCTAssertEqual(button.value as? String, "From what you logged, your goal and your gym")
         button.tap()
-        XCTAssertTrue(waitFor(caption, label: "2 redos left for next week · logged days stay"), "Next week: \(caption.label)")
+        XCTAssertTrue(waitFor(button, value: "2 redos left · logged days stay"), "Next week: \(String(describing: button.value))")
         XCTAssertEqual(button.label, "Redo next week with AI")
         button.tap()
-        XCTAssertTrue(waitFor(caption, label: "1 redo left for next week · logged days stay"), "A redo didn't drop the count: \(caption.label)")
+        XCTAssertTrue(waitFor(button, value: "1 redo left · logged days stay"), "A redo didn't drop the count: \(String(describing: button.value))")
         shot(app, "redo-next-week")
     }
 
-    /// A free lifter sees the button with Lifter Pro under it; tapping it opens Lifter Pro's paywall, and no model is asked.
+    /// A free lifter sees the row with a Lifter Pro pill; tapping it opens Lifter Pro's paywall, and no model is asked.
     @MainActor
     func testFreeLifterRedoOpensTheLifterProPaywall() throws {
         let session = try storeKit()
@@ -253,7 +252,8 @@ final class RoleUITests: XCTestCase {
             openTab(app, "Program")
             let button = app.buttons["program.planThisWeek"]
             XCTAssertTrue(button.waitForExistence(timeout: 10), "A free lifter has no Plan this week with AI")
-            XCTAssertEqual(app.staticTexts["program.planThisWeek.caption"].label, "Lifter Pro")
+            // TKL-1100: what it uses, and a Lifter Pro pill.
+            XCTAssertEqual(button.value as? String, "From what you logged, your goal and your gym, Lifter Pro")
             shot(app, "redo-free-\(appearance)")
             button.tap()
             XCTAssertTrue(app.otherElements["paywall.lifter"].waitForExistence(timeout: 10), "Tapping it didn't open Lifter Pro's paywall")
@@ -276,6 +276,13 @@ final class RoleUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 1)
         }
         shot(app, "redo-coached")
+    }
+
+    /// Waits for an element's value, which changes in place.
+    @MainActor
+    private func waitFor(_ element: XCUIElement, value: String, timeout: TimeInterval = 15) -> Bool {
+        let done = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: element)
+        return XCTWaiter.wait(for: [done], timeout: timeout) == .completed
     }
 
     /// Waits for a text's label, which changes in place.
