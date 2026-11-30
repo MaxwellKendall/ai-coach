@@ -11,6 +11,10 @@ final class ProgramReorderUITests: XCTestCase {
     func testProgramWeekReorderMakeRestDayAndAddWorkout() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-uiTesting", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-role", "solo"]
+        // TKL-1100: `TEST_RUNNER_TEXT=xl` runs at accessibility XL, for Program's XL screenshots.
+        if ProcessInfo.processInfo.environment["TEXT"] == "xl" {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        }
         app.launch()
 
         let programTab = app.tabBars.buttons["Program"]
