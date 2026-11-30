@@ -175,6 +175,18 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
+/// TKL-1100 (TKL-1089 design): an action inside a white card, on the soft fill, as `.secondary` is on the canvas.
+struct FillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(Color.ink)
+            .background(configuration.isPressed ? Color.fillStrong : Color.fill, in: .rect(cornerRadius: 14))
+            .modifier(Pressed(pressed: configuration.isPressed))
+    }
+}
+
 /// A choice or list row that's tapped as a whole: a white card on the canvas.
 struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -191,6 +203,7 @@ struct RowButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == PrimaryButtonStyle { static var primary: PrimaryButtonStyle { .init() } }
 extension ButtonStyle where Self == SecondaryButtonStyle { static var secondary: SecondaryButtonStyle { .init() } }
+extension ButtonStyle where Self == FillButtonStyle { static var fill: FillButtonStyle { .init() } }
 extension ButtonStyle where Self == RowButtonStyle { static var row: RowButtonStyle { .init() } }
 
 private extension Font.TextStyle {

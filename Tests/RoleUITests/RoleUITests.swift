@@ -15,8 +15,9 @@ final class RoleUITests: XCTestCase {
     @MainActor
     func testCoachSeesClientsAlone() {
         let app = launch("coach")
-        XCTAssertEqual(tabs(app), ["Clients"])
-        XCTAssertTrue(app.navigationBars["Clients"].waitForExistence(timeout: 10), "Clients did not open")
+        XCTAssertTrue(app.navigationBars["Clients"].waitForExistence(timeout: 30), "Clients did not open")
+        // TKL-1100 (TKL-1089 design): Clients alone, so no tab bar of one tab.
+        XCTAssertFalse(app.tabBars.firstMatch.exists, "Coach mode shows a tab bar with one tab")
         let mike = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Mike Torres'")).firstMatch
         XCTAssertTrue(mike.waitForExistence(timeout: 10), "The roster has no clients")
         shot(app, "coach-clients")

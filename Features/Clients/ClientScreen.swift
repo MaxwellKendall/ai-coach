@@ -40,6 +40,11 @@ struct ClientScreen: View {
     @State private var adding: Adding?
     @State private var dated: Dated?
     @State private var clearing = false
+    /// TKL-1100: Coach Pro's paywall, from "Plan <client>'s next week from Claude".
+    @State private var coachPaywall = false
+    @Environment(Pro.self) private var pro
+    @Environment(\.appMode) private var mode
+    @Environment(\.openURL) private var openURL
     /// FIT-377: the note on the day's session, being written.
     @State private var noting = false
     @State private var noteText = ""
@@ -100,6 +105,7 @@ struct ClientScreen: View {
                     }
                     .bankSource { dayOrigin = $0 }
                     .animation(reduceMotion ? nil : .settle, value: client.units["log#\(day)"])
+                    claudeRow
                 }
                 .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 32)
             }
@@ -107,15 +113,9 @@ struct ClientScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let client {
-                Avatar(client: client, size: 40)
-                    .bankTarget("avatar")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.bottom, 8)
-            }
-            clientWeek
-        }
+        // TKL-1100 (TKL-1089 design): no initials bubble over the name it repeats, and the week is the screen's own
+        // scroll view, so the large title moves into the bar as it scrolls.
+        clientWeek
         .banking(bank, onArrival: land) {
             Label("Sent", systemImage: "checkmark")
                 .font(.caption.weight(.semibold))
@@ -151,6 +151,7 @@ struct ClientScreen: View {
             }
         }
         .overlay(alignment: .bottom) { ToastView(toast: $toast).padding(.bottom, 24) }
+        .sheet(isPresented: $coachPaywall) { PaywallView(plan: .coach) }
         // FIT-339: removed (from their progress screen): back to the list.
         .onChange(of: client == nil) { _, gone in if gone && roster.loaded { dismiss() } }
         .sheet(item: $adding) { adding in
@@ -257,7 +258,7 @@ struct ClientScreen: View {
                     // FIT-362: from what hurts to the session it changes.
                     if flag.kind == .pain, let next = ClientDay.nextSession(client.units, from: today) {
                         Button { open(next) } label: {
-                            Label("Change \(Self.weekday(next)) session", systemImage: "slider.horizontal.3")
+                            Label(Self.changeTitle(next), systemImage: "slider.horizontal.3")
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(Plate.current.mark)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -294,12 +295,61 @@ struct ClientScreen: View {
         }
     }
 
-    /// "Thursday", or "today" / "tomorrow".
-    private static func weekday(_ key: String) -> String {
-        guard let date = SyncUnits.date(ofKey: "plan#\(key)") else { return "next" }
-        if Calendar.current.isDateInToday(date) { return "today's" }
-        if Calendar.current.isDateInTomorrow(date) { return "tomorrow's" }
-        return date.formatted(.dateTime.weekday(.wide)) + "’s"
+    /// TKL-1100 (TKL-1089 design): Coach Pro where it helps: planning this client's next week from Claude. Without
+    /// it, a Coach Pro pill and the paywall; with it, Claude, where nothing changes until the coach agrees.
+    @ViewBuilder private var claudeRow: some View {
+        if Pilot.sellsPro, mode.offers(.coach) {
+            Button {
+                if pro.coachPro, let url = Self.claudeURL(client?.name ?? first) { openURL(url) } else { coachPaywall = true }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Self.claudeTitle(first)).font(.subheadline.weight(.semibold))
+                        Text(pro.coachPro ? "Open Claude; nothing changes until you agree" : "Claude proposes, you agree, it lands here")
+                            .font(.footnote).foregroundStyle(Color.inkMuted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if pro.coachPro {
+                        Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkFaint)
+                            .accessibilityHidden(true)
+                    } else {
+                        ProPill(title: "Coach Pro")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .frame(minHeight: 60)
+                .background(Color.fill, in: .rect(cornerRadius: 18))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("coach.planFromClaude")
+        }
+    }
+
+    /// "Friday": a day's weekday, also for today and tomorrow, so an action says which day it changes.
+    private static func weekday(_ key: String) -> String? {
+        SyncUnits.date(ofKey: "plan#\(key)")?.formatted(.dateTime.weekday(.wide))
+    }
+
+    /// TKL-1100 (TKL-1089 design): the note card's action names the day it changes, whichever day is picked.
+    static func changeTitle(_ key: String) -> String {
+        weekday(key).map { "Change \($0)’s session" } ?? "Change the next session"
+    }
+
+    /// TKL-1100: what a rest day says under its title.
+    static func restLine(_ key: String) -> String {
+        weekday(key).map { "Nothing planned for \($0)." } ?? "Nothing planned."
+    }
+
+    static func claudeTitle(_ first: String) -> String { "Plan \(first)’s next week from Claude" }
+
+    /// Claude with the ask already typed; the Barbrabell connector proposes, and nothing changes until the coach agrees.
+    static func claudeURL(_ name: String) -> URL? {
+        var components = URLComponents(string: "https://claude.ai/new")
+        components?.queryItems = [URLQueryItem(name: "q", value: "Plan \(name)’s next week in Barbrabell")]
+        return components?.url
     }
 
     /// To another week, on the same weekday as the day picked; on this week, today.
@@ -325,6 +375,8 @@ struct ClientScreen: View {
                             .foregroundStyle(key == day ? Color.surface : key == today ? Plate.current.mark : Color.ink)
                             .frame(width: 34, height: 34)
                             .background(key == day ? Color.ink : .clear, in: .circle)
+                            // What's sent lands on the day it changed (the avatar it flew to went, TKL-1100).
+                            .bankTarget(key == day ? "day" : "day.\(key)")
                         Group {
                             if ClientDay.trained(client.units, key) {
                                 Circle().fill(Color.ink)
@@ -401,20 +453,30 @@ struct ClientScreen: View {
                 .cardBackground()
             if day < today { Text("Not logged").font(.subheadline).foregroundStyle(Color.inkMuted).padding(.horizontal, 4) }
         } else {
-            Text("Rest day").font(.title3.weight(.bold))
-                .padding(20).frame(maxWidth: .infinity, alignment: .leading).cardBackground()
-            // FIT-335: a coach can plan any day from today on, from nothing.
-            if day >= today {
-                HStack(spacing: 10) {
-                    Button { adding = .workout } label: { Label("Workout", systemImage: "plus").frame(maxWidth: .infinity) }.buttonStyle(.primary)
-                    Button { adding = .run } label: { Label("Run", systemImage: "figure.run").frame(maxWidth: .infinity) }.buttonStyle(.secondary)
+            // TKL-1100 (TKL-1089 design): a rest day says which day, and from today on offers Add a session (a workout
+            // or a run, FIT-335) and Copy a day (another of their days, or another client's, FIT-379).
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Rest day").font(.title3.weight(.bold))
+                Text(Self.restLine(day)).font(.subheadline).foregroundStyle(Color.inkMuted)
+                if day >= today {
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        Menu {
+                            Button("Workout", systemImage: "dumbbell") { adding = .workout }
+                            Button("Run", systemImage: "figure.run") { adding = .run }
+                        } label: {
+                            Text("Add a session").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.fill)
+                        .accessibilityIdentifier("coach.addSession")
+                        Button { adding = .copy } label: { Text("Copy a day").frame(maxWidth: .infinity) }
+                            .buttonStyle(.fill)
+                            .accessibilityIdentifier("coach.copyDay")
+                    }
+                    .padding(.top, 6)
                 }
-                // FIT-379: a session from another of their days, or another client's.
-                Button { adding = .copy } label: {
-                    Label("Copy a Session", systemImage: "doc.on.doc").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.secondary)
             }
+            .padding(20).frame(maxWidth: .infinity, alignment: .leading).cardBackground()
         }
     }
 
@@ -541,7 +603,7 @@ struct ClientScreen: View {
             return
         }
         sentWeeks = CoachMotion.weeks(for: days)
-        if let flight = Bank.flight(to: "avatar", from: dayOrigin, reduceMotion: reduceMotion) {
+        if let flight = Bank.flight(to: "day", from: dayOrigin, reduceMotion: reduceMotion) {
             bank = flight
         } else {
             bank = nil
