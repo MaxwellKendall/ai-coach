@@ -92,6 +92,7 @@ final class ReviewDemoUITests: XCTestCase {
         // from the empty day's buttons, otherwise from the day's ⋯. Nothing already planned is removed.
         let rest = app.staticTexts["Rest day"]
         if rest.waitForExistence(timeout: 8) {
+            app.buttons["coach.addSession"].tap()
             app.buttons["Run"].tap()
         } else {
             let actions = app.buttons["coach.dayActions"]

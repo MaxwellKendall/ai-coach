@@ -4,13 +4,18 @@ import SwiftData
 /// FIT-298: coach mode's first screen (prototype: https://claude.ai/artifact/K9dsMsjX6qxaY6VS3ZrMoC): who needs you,
 /// each with the one line that says why, then everyone on track; ＋ invites. A client opens their week.
 struct ClientsScreen: View {
+    /// TKL-1100: the only tab, so no tab bar here or on anything it opens.
+    var lone = false
     @Environment(Account.self) private var account
     @Environment(Roster.self) private var roster
     @Query private var templates: [Template]
     @State private var inviting = false
     /// FIT-381: You, from here too: a coach who doesn't train has no Today to reach it from.
     @State private var you = false
-    @State private var needsOnly = false
+    /// TKL-1100: Coach Pro's paywall, from the row at the roster's foot.
+    @State private var coachPaywall = false
+    @Environment(Pro.self) private var pro
+    @Environment(\.appMode) private var mode
     @State private var messaging = false
     @State private var query = ""
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -33,20 +38,16 @@ struct ClientsScreen: View {
                     } else if roster.clients.isEmpty {
                         empty
                     } else {
-                        if !roster.needsYou.isEmpty {
-                            Picker("Show", selection: $needsOnly) {
-                                Text("All").tag(false)
-                                Text("Needs You (\(roster.needsYou.count))").tag(true)
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                        list(shown)
+                        sections
                     }
                     if !roster.invites.isEmpty, query.isEmpty { invited }
+                    if roster.loaded, !roster.clients.isEmpty, query.isEmpty,
+                       Self.offersCoachPro(mode: mode, coachPro: pro.coachPro) { coachProRow }
                 }
                 .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 24)
             }
             .screenBackground()
+            .modifier(NoTabBar(on: lone))
             // FIT-367: a native large title that goes inline over the list as it scrolls, its buttons in the toolbar,
             // and the system's search under the title once the list is long (FIT-331).
             .navigationTitle("Clients")
@@ -77,15 +78,20 @@ struct ClientsScreen: View {
             }
             .task(id: "\(account.restored) \(account.user?.uid ?? "")") { await reload() }
             .navigationDestination(for: String.self) { id in
-                if reduceMotion {
-                    ClientScreen(id: id)
-                } else {
-                    ClientScreen(id: id).navigationTransition(.zoom(sourceID: id, in: clientZoom))
+                Group {
+                    if reduceMotion {
+                        ClientScreen(id: id)
+                    } else {
+                        ClientScreen(id: id).navigationTransition(.zoom(sourceID: id, in: clientZoom))
+                    }
                 }
+                .modifier(NoTabBar(on: lone))
             }
-            .navigationDestination(for: DayThread.Ref.self) { ref in DayThread(ref: ref) }
-            .navigationDestination(for: ClientProgressScreen.Ref.self) { ref in ClientProgressScreen(id: ref.client) }
-            .navigationDestination(for: ClientScreen.Opening.self) { opening in ClientScreen(id: opening.client, day: opening.day) }
+            .navigationDestination(for: DayThread.Ref.self) { ref in DayThread(ref: ref).modifier(NoTabBar(on: lone)) }
+            .navigationDestination(for: ClientProgressScreen.Ref.self) { ref in ClientProgressScreen(id: ref.client).modifier(NoTabBar(on: lone)) }
+            .navigationDestination(for: ClientScreen.Opening.self) { opening in
+                ClientScreen(id: opening.client, day: opening.day).modifier(NoTabBar(on: lone))
+            }
             // FIT-338: a coach's notification opens that client on that day.
             .onChange(of: Navigator.shared.clientDay, initial: true) { _, target in
                 guard let target, let client = target.client else { return }
@@ -97,15 +103,65 @@ struct ClientsScreen: View {
             .sheet(isPresented: $inviting) { InviteSheet() }
             .sheet(isPresented: $you) { YouScreen().tint(RootView.accent) }
             .sheet(isPresented: $messaging) { MessageClientsSheet() }
+            .sheet(isPresented: $coachPaywall) { PaywallView(plan: .coach) }
         }
     }
 
-    /// Who needs you first, then everyone on track, narrowed by search.
+    /// Everyone, narrowed by search.
     private var shown: [Roster.Client] {
-        let clients = needsOnly && !roster.needsYou.isEmpty ? roster.needsYou : roster.clients
         let query = query.trimmingCharacters(in: .whitespaces)
-        let matching = query.isEmpty ? clients : clients.filter { $0.name.localizedStandardContains(query) }
-        return Triage.byNeed(matching, \.week)
+        return query.isEmpty ? roster.clients : roster.clients.filter { $0.name.localizedStandardContains(query) }
+    }
+
+    /// TKL-1100 (TKL-1089 design): "Needs you" and "On track" as sections, in place of the All | Needs You filter.
+    @ViewBuilder private var sections: some View {
+        let split = Roster.sections(shown)
+        if shown.isEmpty {
+            list([])
+        } else {
+            if !split.needsYou.isEmpty { section("Needs you", split.needsYou) }
+            if !split.onTrack.isEmpty { section("On track", split.onTrack) }
+        }
+    }
+
+    private func section(_ title: String, _ clients: [Roster.Client]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("\(title) · \(clients.count)").font(.footnote.weight(.semibold)).textCase(.uppercase)
+                .foregroundStyle(Color.inkMuted).padding(.horizontal, 4)
+                .accessibilityAddTraits(.isHeader)
+            list(clients)
+        }
+    }
+
+    /// TKL-1100: Coach Pro where a coach meets it, once, at the roster's foot; gone once they have it.
+    static func offersCoachPro(mode: AppMode, coachPro: Bool) -> Bool {
+        Pilot.sellsPro && mode.offers(.coach) && !coachPro
+    }
+
+    private var coachProRow: some View {
+        Button { coachPaywall = true } label: {
+            // TKL-1100: at accessibility sizes the text takes the full width and the pill goes under it.
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Run this roster from Claude").font(.subheadline.weight(.semibold))
+                    Text("Program and review every client in your own Claude").font(.footnote).foregroundStyle(Color.inkMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                ProPill(title: "Coach Pro")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .frame(minHeight: 64)
+            .background(Color.fill, in: .rect(cornerRadius: 18))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("coach.rosterPro")
     }
 
     /// FIT-339: invites not used yet: when each was sent, to share again or take back.
@@ -239,6 +295,15 @@ struct ClientsScreen: View {
     }
 }
 
+/// TKL-1100: the tab bar hidden on a screen, when it would hold one tab.
+private struct NoTabBar: ViewModifier {
+    var on: Bool
+
+    func body(content: Content) -> some View {
+        content.toolbarVisibility(on ? .hidden : .automatic, for: .tabBar)
+    }
+}
+
 /// The system's search, only for a list long enough to need it.
 private struct Searching: ViewModifier {
     var on: Bool
@@ -260,7 +325,7 @@ struct ClientRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             // FIT-367: accessibility sizes give the words the row's width: no monogram, and each part on its own line.
             if !typeSize.isAccessibilitySize {
                 Avatar(client: client, size: Self.avatar)
@@ -283,15 +348,16 @@ struct ClientRow: View {
                     }
                     .font(.subheadline).foregroundStyle(Color.inkMuted)
                 } else {
+                    // TKL-1100 (TKL-1089 design): the name and the reason wrap; the reason is why they need you.
                     HStack(alignment: .firstTextBaseline) {
-                        Text(client.name).font(.headline).lineLimit(1)
+                        Text(client.name).font(.headline).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         if let last = client.lastLogged {
                             Text(Self.ago(last)).font(.subheadline).foregroundStyle(Color.inkMuted).monospacedDigit()
                         }
                     }
-                    HStack(spacing: 6) {
-                        status.lineLimit(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        status.fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         WeekDots(units: client.units)
                     }

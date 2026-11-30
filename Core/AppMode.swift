@@ -32,6 +32,16 @@ struct AppMode: Equatable, Sendable {
         (coach ? [.clients] : []) + (!coach || trains ? [.today, .program, .progress] : [])
     }
 
+    /// TKL-1100: every tab in the bar, with Groups and the coach when they're on.
+    func barTabs(groups: Bool, coach coachTab: Bool) -> [AppTab] {
+        tabs + (groups ? [.groups] : []) + (coachTab ? [.coach] : [])
+    }
+
+    /// TKL-1100 (TKL-1089 design): a bar with one tab says nothing, so a coach who doesn't train gets Clients alone.
+    func showsTabBar(groups: Bool, coach coachTab: Bool) -> Bool {
+        barTabs(groups: groups, coach: coachTab).count > 1
+    }
+
     /// FIT-437: whose paywall this person can reach. Lifter Pro only for a lifter on their own: never a coach's client,
     /// and never in coach mode, even for a coach who trains. Coach Pro only in coach mode.
     func offers(_ plan: StoreProducts.Plan) -> Bool {

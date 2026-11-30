@@ -77,6 +77,12 @@ final class Roster {
 
     var needsYou: [Client] { clients.filter { $0.week.need != nil } }
 
+    /// TKL-1100 (TKL-1089 design): the roster as two sections, who needs you (most pressing first) and who's on track.
+    static func sections(_ clients: [Client]) -> (needsYou: [Client], onTrack: [Client]) {
+        let sorted = Triage.byNeed(clients, \.week)
+        return (sorted.filter { $0.week.need != nil }, sorted.filter { $0.week.need == nil })
+    }
+
     // MARK: FIT-338: unread
 
     /// When the coach last opened each client's conversation, on this phone; a client seen for the first time starts

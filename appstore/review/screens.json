@@ -742,12 +742,14 @@
         "coach"
       ],
       "from": [
+        "ClientScreen",
+        "ClientsScreen",
         "StartPaywall",
         "YouScreen"
       ],
       "path": [
         "RootView",
-        "StartPaywall",
+        "tab.Clients",
         "PaywallView.coach"
       ]
     },

@@ -366,7 +366,10 @@ struct RootView: View {
         TabView(selection: $tab) {
             if mode.tabs.contains(.clients) {
                 // FIT-338: how many clients wrote since the coach last looked.
-                Tab("Clients", systemImage: "person.2", value: AppTab.clients) { ClientsScreen() }
+                Tab("Clients", systemImage: "person.2", value: AppTab.clients) {
+                    // TKL-1100 (TKL-1089 design): a coach who doesn't train has Clients alone, and a bar of one tab says nothing.
+                    ClientsScreen(lone: !mode.showsTabBar(groups: Pilot.groups && account.isAvailable, coach: LanguageModel.isAvailable))
+                }
                     .badge(roster.unread)
             }
             if mode.tabs.contains(.today) {
