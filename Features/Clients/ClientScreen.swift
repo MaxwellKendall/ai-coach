@@ -72,6 +72,10 @@ struct ClientScreen: View {
         ScrollView {
             if let client {
                 VStack(alignment: .leading, spacing: 20) {
+                    // TKL-1100: the week's summary under the large name, not as a nav subtitle, which pins the title inline.
+                    Text(summary(client)).font(.subheadline).foregroundStyle(Color.inkMuted)
+                        .padding(.horizontal, 4).padding(.bottom, -8)
+                        .accessibilityIdentifier("coach.client.summary")
                     UnsentCard(id: id, first: first, names: names) { said($0, done: "Sent") }
                     flags(client)
                     VStack(spacing: 12) {
@@ -132,10 +136,9 @@ struct ClientScreen: View {
                 toast = Toast(text: "Couldn’t load \(first)’s week")
             }
         }
-        // FIT-367: their name as the screen's title, which goes inline as the week scrolls, and their progress and
+        // FIT-367: their name as the screen's large title, which goes inline as the week scrolls (TKL-1100), and their progress and
         // messages in the toolbar, as a native detail screen has them.
         .navigationTitle(client?.name ?? "")
-        .navigationSubtitle(client.map(summary) ?? "")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if let client {
@@ -302,9 +305,14 @@ struct ClientScreen: View {
             Button {
                 if pro.coachPro, let url = Self.claudeURL(client?.name ?? first) { openURL(url) } else { coachPaywall = true }
             } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
-                        .accessibilityHidden(true)
+                // TKL-1100: at accessibility sizes the text takes the full width and the pill goes under it.
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
+                            .accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Self.claudeTitle(first)).font(.subheadline.weight(.semibold))
                         Text(pro.coachPro ? "Open Claude; nothing changes until you agree" : "Claude proposes, you agree, it lands here")

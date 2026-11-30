@@ -140,9 +140,14 @@ struct ClientsScreen: View {
 
     private var coachProRow: some View {
         Button { coachPaywall = true } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
-                    .accessibilityHidden(true)
+            // TKL-1100: at accessibility sizes the text takes the full width and the pill goes under it.
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "sparkles").font(.body.weight(.semibold)).foregroundStyle(Plate.current.mark)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Run this roster from Claude").font(.subheadline.weight(.semibold))
                     Text("Program and review every client in your own Claude").font(.footnote).foregroundStyle(Color.inkMuted)

@@ -40,7 +40,12 @@ final class CoachScreensUITests: XCTestCase {
         let mike = app.buttons["coach.client.Mike Torres"]
         XCTAssertTrue(mike.waitForExistence(timeout: 10))
         mike.tap()
-        XCTAssertTrue(app.navigationBars["Mike Torres"].waitForExistence(timeout: 10), "Mike's screen did not open")
+        let bar = app.navigationBars["Mike Torres"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 10), "Mike's screen did not open")
+        // The name starts large under the bar (a nav subtitle would pin it inline) and the week's summary is in the page.
+        XCTAssertTrue(app.staticTexts["coach.client.summary"].waitForExistence(timeout: 5), "The week's summary is missing")
+        let restingTitle = titleHeight("Mike Torres", in: app)
+        XCTAssertGreaterThan(restingTitle, 30, "The name doesn't start large (title text \(restingTitle) pt tall)")
         let change = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Change ' AND label ENDSWITH 'session'")).firstMatch
         XCTAssertTrue(change.waitForExistence(timeout: 5), "The note card has no change action")
         XCTAssertFalse(change.label.contains("today") || change.label.contains("tomorrow"), "The change action doesn't name its day: \(change.label)")
@@ -52,12 +57,22 @@ final class CoachScreensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["coach.copyDay"].exists, "A rest day has no Copy a day")
         save("coach-rest-day")
 
-        // The client's name moves into the bar as the week scrolls (a swipe down would close the zoomed screen).
+        // The Claude row sells Coach Pro.
         let claude = app.buttons["coach.planFromClaude"]
         reveal(claude, in: app)
         XCTAssertTrue(claude.label.contains("Plan Mike’s next week from Claude"), claude.label)
         XCTAssertTrue(claude.label.contains("Coach Pro"), "The Claude row has no Coach Pro pill")
-        save("coach-rest-day-scrolled")
+
+        // The client's name moves into the bar as a long day scrolls (a rest day fits the screen, so it can't scroll;
+        // a swipe down would close the zoomed screen).
+        dayButton(0, in: app).tap()
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 5), "Today's session did not open")
+        app.swipeUp()
+        let scrolledTitle = titleHeight("Mike Torres", in: app)
+        XCTAssertLessThan(scrolledTitle, restingTitle - 10,
+                          "The name didn't move into the bar (title text \(restingTitle) → \(scrolledTitle) pt)")
+        save("coach-client-scrolled")
+        reveal(claude, in: app)
 
         // The Claude row opens Coach Pro's paywall for a coach without it.
         claude.tap()
@@ -77,6 +92,14 @@ final class CoachScreensUITests: XCTestCase {
         }
         XCTAssertTrue(button.waitForExistence(timeout: 5))
         return button
+    }
+
+    /// The tallest on-screen text with this label: a large title is ~41 pt tall, the inline title in the bar ~20 pt.
+    @MainActor private func titleHeight(_ label: String, in app: XCUIApplication) -> CGFloat {
+        let window = app.windows.firstMatch.frame
+        return app.staticTexts.matching(NSPredicate(format: "label == %@", label)).allElementsBoundByIndex
+            .map(\.frame).filter { $0.minY >= window.minY && $0.maxY <= window.maxY && $0.height > 0 }
+            .map(\.height).max() ?? 0
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
