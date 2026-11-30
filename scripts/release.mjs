@@ -453,11 +453,12 @@ async function prepareSubscriptions(client, appId) {
   const catalog = JSON.parse(readFileSync("appstore/subscriptions.json", "utf8"));
   assertSubscriptions(catalog);
   const remote = await loadRemote(client, appId);
-  const priced = await withTiers(client, catalog, remote);
+  // --build N writes no prices, so it skips the price-point lookup a mismatch would need (TKL-1133).
+  const priced = await withTiers(client, catalog, remote, { lookup: !reuseBuild });
   const planned = planSubscriptions(priced, remote, { screenshotExists: (path) => existsSync(path) });
   // --build N: the build is already processed, so this run writes no prices or offers (TKL-1129).
   const plan = reuseBuild ? withoutPriceChanges(planned) : planned;
-  if (reuseBuild) console.log("\nReusing a build: price, offer and product-creation writes are left out of the plan.");
+  if (reuseBuild) console.log("\nReusing a build: price, offer, group and product-creation writes are left out of the plan.");
   const agreement = paidAgreementStatus({ readOk: true });
   console.log(`\n${agreement.message}`);
   console.log(formatPlan(plan).join("\n"));
