@@ -15,6 +15,7 @@ import {
   applySubscriptionPlan,
   lockedFields,
   withoutPriceChanges,
+  withTiers,
 } from "./subscriptions.mjs";
 
 const file = JSON.parse(readFileSync(new URL("../appstore/subscriptions.json", import.meta.url), "utf8"));
@@ -274,4 +275,82 @@ test("reusing a build drops every price and offer write from the plan (TKL-1129)
   assert.deepEqual(kept.actions.map((a) => `${a.type} ${a.productId}`), ["setLocalization a", "setScreenshot a"]);
   assert.ok(kept.warnings.some((line) => line.includes("b") && /not created/.test(line)));
   assert.equal(plan.actions.length, 7, "the original plan is not changed");
+});
+
+// TKL-1133: listing recovery (`--build N`) must not depend on price tiers or on groups that would be created.
+function remoteWith(products) {
+  return {
+    territoryCount: 175,
+    groups: file.groups.map((group, index) => ({
+      id: `g${index}`,
+      referenceName: group.referenceName,
+      localization: { id: `gl${index}`, locale: "en-US", name: group.displayName },
+      subscriptions: group.products.filter((product) => products.includes(product.productId)).map((product) => ({
+        id: product.productId.split(".").slice(-2).join("-"),
+        productId: product.productId,
+        name: product.name,
+        state: "READY_TO_SUBMIT",
+        reviewNote: product.reviewNote,
+        usaPrice: "1.99",
+        usaPricePointId: "pp-old",
+        priceCount: 175,
+        hasScreenshot: true,
+        introductoryOffers: [],
+        localizations: [{ id: "l", locale: "en-US", name: "Old name", description: "Old description" }],
+      })),
+    })),
+  };
+}
+
+test("recovery with a price mismatch needs no price-point lookup and still plans the listing copy (TKL-1133)", async () => {
+  const all = file.groups.flatMap((group) => group.products.map((product) => product.productId));
+  const remote = remoteWith(all);
+  const client = { async get(path) { throw new Error(`price-point lookup ${path}`); } };
+  const priced = await withTiers(client, file, remote, { lookup: false });
+  const plan = withoutPriceChanges(planSubscriptions(priced, remote, { screenshots: false }));
+  assert.ok(plan.actions.length > 0);
+  assert.ok(plan.actions.every((action) => action.type === "setLocalization"), plan.actions.map((a) => a.type).join(","));
+  assert.equal(file.groups[0].products[0].tier, undefined, "the catalog is not changed");
+});
+
+test("a normal release still looks up the nearest tier for a price mismatch (TKL-1133)", async () => {
+  const id = file.groups[0].products[0].productId;
+  const remote = remoteWith([id]);
+  const calls = [];
+  const client = {
+    async get(path) {
+      calls.push(path);
+      return { data: [{ id: "pp-new", attributes: { customerPrice: String(file.groups[0].products[0].priceUSD) } }] };
+    },
+  };
+  const priced = await withTiers(client, file, remote);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /pricePoints/);
+  assert.equal(priced.groups[0].products[0].pricePointId, "pp-new");
+  const plan = planSubscriptions(priced, remote, { screenshots: false });
+  assert.ok(plan.actions.some((action) => action.type === "setPrice" && action.productId === id));
+});
+
+test("recovery with missing groups schedules no group or product creation and reports every missing product (TKL-1133)", () => {
+  const remote = { groups: [], territoryCount: 175 };
+  const full = planSubscriptions(file, remote, { screenshots: false });
+  assert.equal(full.actions.filter((action) => action.type === "createGroup").length, 2, "the products command still creates both groups");
+  assert.equal(full.actions.filter((action) => action.type === "createProduct").length, 4);
+  const plan = withoutPriceChanges(full);
+  assert.deepEqual(plan.actions, []);
+  for (const group of file.groups) {
+    for (const product of group.products) {
+      assert.ok(plan.warnings.some((line) => line.includes(product.productId) && /not created/.test(line)), product.productId);
+    }
+  }
+});
+
+test("recovery keeps a group's rename when its products exist, and drops creation only for groups it would create (TKL-1133)", () => {
+  const first = file.groups[0];
+  const remote = remoteWith(first.products.map((product) => product.productId));
+  remote.groups = [{ ...remote.groups[0], localization: { id: "gl0", locale: "en-US", name: "Old group" } }];
+  const plan = withoutPriceChanges(planSubscriptions(file, remote, { screenshots: false }));
+  assert.ok(plan.actions.some((action) => action.type === "renameGroup" && action.referenceName === first.referenceName));
+  assert.ok(!plan.actions.some((action) => action.type === "createGroup"));
+  assert.ok(!plan.actions.some((action) => file.groups[1].products.some((product) => product.productId === action.productId)));
 });

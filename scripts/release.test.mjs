@@ -461,6 +461,14 @@ test("release hands one build to the subscriptions and the listing, and --build 
   assert.match(source, /submitCommand\(reuseBuild\)/, "the closing hint keeps --build");
 });
 
+test("only --build skips the price-point lookup; products mode keeps it (TKL-1133)", () => {
+  const source = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
+  const prepare = source.slice(source.indexOf("async function prepareSubscriptions("), source.indexOf("async function applyStoreSubscriptions("));
+  assert.match(prepare, /withTiers\(client, catalog, remote, \{ lookup: !reuseBuild \}\)/);
+  const productsMode = source.slice(source.indexOf("const priced = await withTiers(asc"), source.indexOf("function failProducts("));
+  assert.match(productsMode, /withTiers\(asc, catalog, remote\);/, "products mode still looks up tiers");
+});
+
 test("the submit hint keeps --build, so following it never uploads again (TKL-1129)", async () => {
   const { submitCommand } = await import("./release-lib.mjs");
   assert.equal(submitCommand("35"), "npm run release -- --build 35 submit");

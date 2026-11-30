@@ -375,8 +375,12 @@ async function readSubscription(client, sub) {
   };
 }
 
-/** Attach the nearest USA tier onto products whose current price is missing or different. Reads only. */
-export async function withTiers(client, desired, remote) {
+/**
+ * Attach the nearest USA tier onto products whose current price is missing or different. Reads only.
+ * `lookup: false` skips the price-point read: a `--build N` recovery writes no prices, so a missing
+ * tier must not stop its listing (TKL-1133).
+ */
+export async function withTiers(client, desired, remote, { lookup = true } = {}) {
   const copy = structuredClone(desired);
   const byProduct = new Map();
   for (const group of remote.groups || []) {
@@ -391,6 +395,7 @@ export async function withTiers(client, desired, remote) {
         product.pricePointId = existing.usaPricePointId || null;
         continue;
       }
+      if (!lookup) continue;
       const points = await pages(client, `/v1/subscriptions/${existing.id}/pricePoints?filter[territory]=USA&limit=200`);
       const nearest = nearestPricePoint(points.map((row) => ({ id: row.id, customerPrice: row.attributes?.customerPrice })), product.priceUSD);
       product.tier = nearest.customerPrice;
@@ -455,11 +460,14 @@ export function lockedFields(error) {
 
 /**
  * The plan without price, offer or product-creation writes, for a release that reuses a processed build
- * (`--build N`, TKL-1129). A product that does not exist yet is left out with a warning.
+ * (`--build N`, TKL-1129). A product or group that does not exist yet is left out; each missing product
+ * gets a warning.
  */
 export function withoutPriceChanges(plan) {
   const missing = new Set(plan.actions.filter((action) => action.type === "createProduct").map((action) => action.productId));
-  const actions = plan.actions.filter((action) => !PRICE_ACTIONS.has(action.type) && !missing.has(action.productId));
+  // A group the plan would create has none of its products yet, so recovery creates neither (TKL-1133).
+  const actions = plan.actions.filter((action) =>
+    !PRICE_ACTIONS.has(action.type) && action.type !== "createGroup" && !missing.has(action.productId));
   const warnings = [...(plan.warnings || []), ...[...missing].map((id) => `${id} is not created when reusing a build; run npm run release -- products first.`)];
   return { ...plan, actions, warnings };
 }
