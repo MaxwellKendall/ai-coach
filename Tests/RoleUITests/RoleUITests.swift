@@ -302,113 +302,90 @@ final class RoleUITests: XCTestCase {
         shot(app, "first-launch-welcome")
     }
 
-    /// FIT-454–456: the first launch for a lifter on their own, end to end. Every question, the name, the strength check
-    /// with only the weakest lift readable, the plan, then the hard paywall with yearly picked; buying opens week 1.
-    /// No sign-in appears anywhere on the way, and the paywall has no way past it.
+    /// TKL-1174 (first launch v3): Welcome's promises, the four answer screens (goal, your numbers, your week, gym and
+    /// body), then the one paywall with their own goal. No sign-in on the way. In hard mode nothing on the paywall enters
+    /// the app without a purchase or a restore (no Not Now, no back, swipe-down does nothing); buying opens Today with
+    /// Lifter Pro.
     @MainActor
-    func testFirstLaunchQuizStrengthCheckAndHardPaywall() throws {
+    func testFirstLaunchV3FourAnswerScreensThenTheHardPaywall() throws {
         let session = try storeKit()
         defer { _ = session }
-        let app = launch("new", ["-trialEligible", "YES", "-monetization", "hard"])
+        // `-demo YES`: SKTestSession can't complete a purchase in a UI-test process (DemoModeUITests), so the buy goes
+        // through Pro.buy's local demo branch; the products and the trial still come from AICoach.storekit.
+        let app = launch("new", ["-trialEligible", "YES", "-monetization", "hard", "-demo", "YES"])
         let start = app.buttons["welcome.own"]
         XCTAssertTrue(start.waitForExistence(timeout: 30), "Welcome has no Start My Transformation")
+        XCTAssertTrue(app.buttons["welcome.join"].exists && app.buttons["welcome.coach"].exists, "The coach doors left the first screen")
         Thread.sleep(forTimeInterval: 2)
-        shot(app, "start-hero")
         start.tap()
-        answer(app, "Get stronger")
-        answer(app, "Male")
+
+        // 1. Goal.
+        tapID(app, "start.lift.back-squat")
+        tapID(app, "start.lift.bench-press")
+        tapID(app, "start.style.maxStrength")
+        shot(app, "v3-goal")
         next(app)
-        next(app) // age
-        next(app) // height
-        let weight = app.textFields["start.weight"]
-        XCTAssertTrue(weight.waitForExistence(timeout: 5))
-        weight.typeText("180")
+        // 2. Your numbers: a squat set, the bench never done, body weight and age.
+        tapID(app, "start.bench-press.never")
+        XCTAssertTrue(app.buttons["start.bench-press.never"].isSelected, "Never done it didn't stick")
+        type(app, "start.back-squat.weight", "225")
+        type(app, "start.back-squat.reps", "5")
+        type(app, "start.bodyWeight", "185")
+        type(app, "start.age", "34")
+        shot(app, "v3-numbers")
         next(app)
-        answer(app, "3 days")
-        answer(app, "Average")
-        answer(app, "Moderately active")
-        answer(app, "Commercial gym")
-        next(app) // equipment
-        answer(app, "I’ve plateaued")
-        let name = app.textFields["start.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.typeText("Sam")
+        // 3. Your week: Mon, Wed, Fri are picked; 60 min.
+        XCTAssertTrue(app.buttons["start.day.0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["start.day.0"].isSelected)
+        tapID(app, "start.minutes.60")
+        shot(app, "v3-week")
         next(app)
-        XCTAssertTrue(app.staticTexts["Sam, let’s check your strength."].waitForExistence(timeout: 5), "The invite doesn't use the name")
-        app.buttons["start.check"].tap()
-        next(app) // three steps
-        next(app) // all four lifts
-        for (lift, load) in [("bench-press", "135"), ("back-squat", "275"), ("deadlift", "315"), ("standing-military-press", "115")] {
-            type(app, "start.\(lift).weight", load)
-            type(app, "start.\(lift).reps", "5")
-        }
-        shot(app, "start-lifts")
-        app.buttons["start.scores"].tap()
-        XCTAssertTrue(app.staticTexts["Analyzing Sam’s lifts…"].waitForExistence(timeout: 5), "No analysis screen")
-        // Results: the bench is the weakest, the only score readable; the other three are blurred.
-        let weakest = app.descendants(matching: .any)["start.weakest"]
-        XCTAssertTrue(weakest.waitForExistence(timeout: 10), "No results")
-        XCTAssertTrue(weakest.label.hasPrefix("Bench"), "Weakest was \(weakest.label)")
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "start.blurred").count, 3)
-        shot(app, "start-results")
-        app.buttons["start.build"].tap()
-        let seePlan = app.buttons["start.seePlan"]
-        XCTAssertTrue(seePlan.waitForExistence(timeout: 10), "The plan isn't ready")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sam, your'")).firstMatch.exists)
-        shot(app, "start-plan-ready")
-        seePlan.tap()
-        assertStartPaywall(app, name: "Sam")
-        shot(app, "start-paywall")
+        // 4. Gym and body.
+        tapID(app, "start.gym.full")
+        tapID(app, "start.hurt.knees")
+        shot(app, "v3-gym")
+        next(app)
+
+        // The paywall.
+        assertStartPaywall(app)
+        let headline = app.staticTexts["paywall.headline"].label
+        XCTAssertTrue(headline.hasPrefix("A plan that adapts until you hit Back Squat "), headline)
+        XCTAssertTrue(headline.hasSuffix(", for under $1 a week."), headline)
+        XCTAssertTrue(app.descendants(matching: .any)["paywall.goal"].exists, "No goal card")
+        XCTAssertTrue(app.staticTexts["paywall.yearly.trial"].exists || app.buttons["paywall.yearly"].label.contains("14 days free, then $39.99/yr"),
+                      app.buttons["paywall.yearly"].label)
+        XCTAssertEqual(app.buttons["paywall.buy"].label, "Try it free for 14 days")
+        shot(app, "v3-paywall")
+        // No way in without paying: no back, and swiping down leaves it in place.
+        XCTAssertFalse(app.buttons["start.back"].exists, "The paywall can go back")
+        app.swipeDown(velocity: .fast)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.buttons["paywall.buy"].exists, "Swiping down left the paywall")
+        XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "The app is reachable behind the paywall")
+
+        // Buying (AICoach.storekit) opens Today with Lifter Pro.
         app.buttons["paywall.buy"].tap()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 30), "Buying didn't open the app")
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["paywall.buy"])
+        wait(for: [gone], timeout: 30)
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15) && app.tabBars.firstMatch.isHittable, "Buying didn't open the app")
         XCTAssertTrue(app.buttons["Check off as done"].firstMatch.waitForExistence(timeout: 15) || app.staticTexts["Today"].exists)
-        shot(app, "start-week-1")
+        shot(app, "v3-today")
+        openYou(app)
+        let row = app.buttons["you.lifterPro"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "You has no Lifter Pro row")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["You have Lifter Pro"].waitForExistence(timeout: 10), "No Lifter Pro after buying")
     }
 
-    /// Skipping the check still makes a plan, with no results screen, and ends on the same paywall. In freemium (the
-    /// server's switch) it has Not Now, which opens the free app on week 1.
+    /// TKL-1174: hard mode leaves the App Review demo path alone: the demo account, coached by the demo coach, enters.
     @MainActor
-    func testFirstLaunchSkippingTheCheckStillReachesThePaywall() throws {
-        let session = try storeKit()
-        defer { _ = session }
-        let app = launch("new", ["-monetization", "freemium"])
-        let start = app.buttons["welcome.own"]
-        XCTAssertTrue(start.waitForExistence(timeout: 30))
-        Thread.sleep(forTimeInterval: 2)
-        start.tap()
-        answer(app, "Build muscle")
-        answer(app, "Prefer not to say")
-        next(app); next(app); next(app)
-        app.textFields["start.weight"].typeText("150")
-        next(app)
-        answer(app, "4 days")
-        answer(app, "Slim")
-        answer(app, "Very active")
-        answer(app, "Home gym")
-        next(app)
-        answer(app, "I don’t have a program")
-        app.textFields["start.name"].typeText("Alex")
-        next(app)
-        app.buttons["start.skip"].tap()
-        XCTAssertFalse(app.descendants(matching: .any)["start.weakest"].waitForExistence(timeout: 3), "Skipping showed results")
-        XCTAssertTrue(app.buttons["start.seePlan"].waitForExistence(timeout: 10), "Skipping didn't make a plan")
-        app.buttons["start.seePlan"].tap()
-        assertStartPaywall(app, name: "Alex", hard: false)
-        shot(app, "start-paywall-freemium")
-        app.buttons["paywall.notNow"].tap()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "Not Now didn't open the free app")
+    func testDemoAccountStillEntersInHardMode() {
+        let app = launch("client", ["-demo", "YES", "-monetization", "hard"])
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 30), "The demo account didn't enter")
+        XCTAssertFalse(app.buttons["paywall.buy"].exists, "The demo account met the paywall")
     }
 
     // MARK: Helpers
-
-    /// A one-tap answer on the first launch's quiz; no sign-in is ever on screen.
-    @MainActor
-    private func answer(_ app: XCUIApplication, _ title: String) {
-        let button = app.buttons[title]
-        XCTAssertTrue(button.waitForExistence(timeout: 5), "No answer \(title)")
-        assertNoSignIn(app)
-        button.tap()
-    }
 
     @MainActor
     private func next(_ app: XCUIApplication) {
@@ -434,27 +411,34 @@ final class RoleUITests: XCTestCase {
                        "Sign-in showed during onboarding")
     }
 
-    /// FIT-456: the first launch's paywall: their name, yearly picked with a savings badge, the trial, both prices, the renewal
-    /// terms, Restore Purchases, Terms and Privacy, Coach Pro, and no close button or tab bar behind it.
+    /// TKL-1174: the first launch's hard paywall: yearly picked with the trial, monthly, the renewal terms, Restore
+    /// Purchases, Terms and Privacy, and no close button, Not Now or tab bar behind it.
     @MainActor
-    private func assertStartPaywall(_ app: XCUIApplication, name: String, hard: Bool = true) {
+    private func assertStartPaywall(_ app: XCUIApplication) {
         let yearly = app.buttons["paywall.yearly"]
         XCTAssertTrue(yearly.waitForExistence(timeout: 30), "The paywall's products didn't load")
-        XCTAssertEqual(app.staticTexts["paywall.headline"].label, "\(name), unlock your plan")
         XCTAssertTrue(yearly.isSelected, "Yearly isn't picked")
-        XCTAssertTrue(yearly.label.contains("Save 44%"), "No savings badge: \(yearly.label)")
-        XCTAssertTrue(yearly.label.contains("$39.99/year"))
-        XCTAssertTrue(app.buttons["paywall.monthly"].label.contains("$5.99/month"))
+        XCTAssertTrue(yearly.label.contains("Best value"), "No Best value: \(yearly.label)")
+        XCTAssertTrue(yearly.label.contains("remind you 2 days before it ends"), yearly.label)
+        XCTAssertTrue(app.buttons["paywall.monthly"].label.contains("$5.99/mo"))
         let terms = app.staticTexts["paywall.terms.renewal"]
         XCTAssertTrue(terms.label.localizedCaseInsensitiveContains("renews automatically"), terms.label)
         XCTAssertTrue(app.buttons["paywall.restore"].exists, "No Restore Purchases")
         XCTAssertTrue(app.buttons["paywall.terms"].exists || app.links["paywall.terms"].exists, "No Terms of Use link")
         XCTAssertTrue(app.buttons["paywall.privacy"].exists || app.links["paywall.privacy"].exists, "No Privacy Policy link")
-        XCTAssertTrue(app.buttons["paywall.coachPro"].exists, "No Coach Pro")
         XCTAssertFalse(app.buttons["paywall.close"].exists, "The paywall has a close button")
-        XCTAssertEqual(app.buttons["paywall.notNow"].exists, !hard, hard ? "The hard paywall can be skipped" : "Freemium has no Not Now")
+        XCTAssertFalse(app.buttons["paywall.notNow"].exists, "The hard paywall can be skipped")
         XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "The app is reachable behind the paywall")
         assertNoSignIn(app)
+    }
+
+    @MainActor
+    private func tapID(_ app: XCUIApplication, _ id: String) {
+        let button = app.buttons[id]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "No \(id)")
+        for _ in 0..<3 where !button.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        assertNoSignIn(app)
+        button.tap()
     }
 
     /// The App Store's products from AICoach.storekit, for as long as the returned session lives.

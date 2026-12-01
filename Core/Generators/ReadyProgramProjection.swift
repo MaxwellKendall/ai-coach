@@ -67,9 +67,16 @@ extension ReadyProgram {
         return (current, Swift.max(start, TrainingGenerator.roundTo5(max * (37 - Double(low)) / 36 * 0.9)))
     }
 
-    /// Nil for a body-weight program, which has no load to promise.
-    func projection(days count: Int, deloads light: Set<Int>, recent: StartingSet? = nil) -> Projection? {
-        guard let item = mainLift, let slug = item.exercise, let itemStart = item.start else { return nil }
+    /// TKL-1174: the first main item with a load for this exercise, for a projection of a goal lift the user picked.
+    func mainItem(_ exercise: String) -> Item? {
+        sessions.flatMap(\.exercises).first { $0.main == true && $0.start != nil && ($0.reps != nil || $0.wave == true) && $0.exercise == exercise }
+    }
+
+    /// Nil for a body-weight program, which has no load to promise. TKL-1174: `lift` projects that main lift instead
+    /// of the program's first (nil when the program has no such main lift).
+    func projection(days count: Int, deloads light: Set<Int>, recent: StartingSet? = nil, lift: String? = nil) -> Projection? {
+        let chosen: Item? = if let lift { mainItem(lift) } else { mainLift }
+        guard let item = chosen, let slug = item.exercise, let itemStart = item.start else { return nil }
         if item.wave == true { return waveProjection(item, slug: slug, start: itemStart, deloads: light, recent: recent) }
         guard let low = item.reps?.min(), let high = item.reps?.max() else { return nil }
         let perStep = high - low + 1

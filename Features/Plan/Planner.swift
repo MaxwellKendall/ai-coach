@@ -473,12 +473,13 @@ enum Planner {
     /// FIT-230: start a ready-made program today, on these days and with this equipment. This week is planned from
     /// today on; days already past keep what they had. FIT-281: `starts`, the consumer quiz's recent set, replaces the
     /// starting points its first sessions are dosed from.
-    static func start(_ ready: ReadyProgram, days: [Int], equipment: [String], starts: [StartingSet]? = nil, profile: Profile,
-                      in context: ModelContext, now: Date = .now, calendar: Calendar = .current) throws {
+    /// TKL-1174: `minutes`, the first launch's session length, instead of the program's own.
+    static func start(_ ready: ReadyProgram, days: [Int], equipment: [String], starts: [StartingSet]? = nil, minutes: Int? = nil,
+                      profile: Profile, in context: ModelContext, now: Date = .now, calendar: Calendar = .current) throws {
         profile.programSlug = ready.slug
         profile.trainingDays = Week.ordered(days)
         profile.daysPerWeek = days.count
-        profile.sessionMinutes = ready.minutes
+        profile.sessionMinutes = minutes ?? ready.minutes
         profile.equipment = equipment
         profile.programStart = now
         profile.targetDate = calendar.date(byAdding: .day, value: 7 * ready.weeks - 1, to: Week.start(of: now, calendar: calendar))

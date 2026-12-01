@@ -1,34 +1,31 @@
 import SwiftUI
 import SwiftData
 
-/// FIT-454, FIT-455, FIT-456: the first launch for a lifter on their own, after AbMaxx's onboarding (spec: "Barbrabell
-/// onboarding: AbMaxx-style hard paywall"). The goal first, quick one-tap questions, their first name, a strength check
-/// that shows only the weakest lift, their plan, then Lifter Pro's hard paywall. No sign-in anywhere in it, and no
-/// transition between questions: each tap opens the next one at once.
+/// TKL-1174 (first launch v3, approved prototype TKL-1173: https://tkl-prototypes.vercel.app/tkl-1173-first-launch-v3-8dd72f9b/):
+/// the "train on your own" door after Welcome's promises. Four answer screens, only what program generation reads
+/// (goal, your numbers, your week, gym and body), then one paywall with their own goal from the real projection. No
+/// sign-in anywhere in it. The program and goals are saved before the paywall, so a relaunch returns to it (RootView)
+/// without asking again. This is the skeleton; the look comes with TKL-1175.
 struct StartFlow: View {
     @Environment(\.modelContext) private var context
     @Query private var profiles: [Profile]
-    @Query private var goals: [Goal]
     var onDone: () -> Void
 
     @State private var answers = StartAnswers()
     @State private var step: Step = .goal
-    @State private var history: [Step] = []
     @State private var failure: String?
 
     enum Step: Int, CaseIterable {
-        case goal, sex, chart, age, height, weight, days, body, activity, place, equipment, holdback, name
-        case invite, steps, lifts, enter, analysis, results, setup, ready, paywall
+        case goal, numbers, week, gym, paywall
     }
 
-    /// The questions' progress bar runs to the name; the check and the plan have their own screens.
     private var progress: Double? {
-        step.rawValue <= Step.name.rawValue ? Double(step.rawValue + 1) / Double(Step.name.rawValue + 1) : nil
+        step == .paywall ? nil : Double(step.rawValue + 1) / Double(Step.paywall.rawValue)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if step != .paywall && step != .analysis && step != .setup && step != .ready { topBar }
+            if step != .paywall { topBar }
             screen.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .screenBackground()
@@ -42,15 +39,11 @@ struct StartFlow: View {
                 Image(systemName: "chevron.left").font(.body.weight(.semibold)).frame(width: 44, height: 44)
             }
             .tint(.primary)
-            .opacity(history.isEmpty ? 0 : 1)
-            .disabled(history.isEmpty)
+            .opacity(step == .goal ? 0 : 1)
+            .disabled(step == .goal)
             .accessibilityLabel("Back")
             .accessibilityIdentifier("start.back")
-            if let progress {
-                ProgressView(value: progress).tint(Plate.current.mark)
-            } else {
-                Spacer()
-            }
+            if let progress { ProgressView(value: progress).tint(Plate.current.mark) }
             Color.clear.frame(width: 44, height: 44)
         }
         .padding(.horizontal, 12)
@@ -58,137 +51,37 @@ struct StartFlow: View {
 
     @ViewBuilder private var screen: some View {
         switch step {
-        case .goal:
-            choices("What do you want to achieve?", StartAnswers.Goal.allCases, title: Self.goalTitle) { answers.goal = $0 }
-        case .sex:
-            choices("What’s your gender?", StrengthCheck.Sex.allCases, detail: "Only to compare your lifts with the right standards.",
-                    title: { [.male: "Male", .female: "Female", .unspecified: "Prefer not to say"][$0]! }) { answers.sex = $0 }
-        case .chart:
-            ChartStep { next() }
-        case .age:
-            AgeStep(age: $answers.age) { next() }
-        case .height:
-            HeightStep(inches: $answers.heightIn, metric: $answers.metric) { next() }
-        case .weight:
-            WeightStep(pounds: $answers.weightLb, metric: $answers.metric) { next() }
-        case .days:
-            choices("How many days a week do you lift?", [2, 3, 4, 5, 6], title: { $0 == 6 ? "6+ days" : "\($0) days" }) { answers.days = $0 }
-        case .body:
-            choices("Which best describes you today?", StartAnswers.Body.allCases,
-                    title: { [.slim: "Slim", .average: "Average", .athletic: "Athletic", .stocky: "Stocky"][$0]! }) { answers.body = $0 }
-        case .activity:
-            choices("How active are you outside the gym?", StartAnswers.Activity.allCases,
-                    title: { [.low: "Not very active", .moderate: "Moderately active", .high: "Very active"][$0]! }) { answers.activity = $0 }
-        case .place:
-            choices("Where do you train?", StartAnswers.Place.allCases,
-                    title: { [.commercial: "Commercial gym", .home: "Home gym", .both: "Both", .other: "Other"][$0]! }) { place in
-                answers.place = place
-                answers.equipment = StartAnswers.equipment(for: place)
-            }
-        case .equipment:
-            EquipmentStep(have: $answers.equipment) { next() }
-        case .holdback:
-            choices("What’s holding you back?", StartAnswers.Holdback.allCases, title: Self.holdbackTitle) { answers.holdback = $0 }
-        case .name:
-            NameStep(name: $answers.name) { next() }
-        case .invite:
-            InviteStep(name: answers.firstName, start: { next() }, skip: { skipCheck() })
-        case .steps:
-            ThreeStepsStep(next: { next() }, skip: { skipCheck() })
-        case .lifts:
-            LiftsStep(picked: Binding(get: { Set(answers.lifts.map(\.slug)) }, set: { slugs in
-                answers.lifts = StrengthCheck.lifts.map(\.slug).filter(slugs.contains).map { slug in
-                    answers.lifts.first { $0.slug == slug } ?? StrengthCheck.Entry(slug: slug, weight: 0, reps: 0)
-                }
-            }), next: { next() }, skip: { skipCheck() })
-        case .enter:
-            EnterLiftsStep(entries: $answers.lifts, metric: answers.metric, next: { next() }, skip: { skipCheck() })
-        case .analysis:
-            AnalysisStep(name: answers.firstName, lifts: answers.lifts.map(\.slug)) { next() }
-        case .results:
-            if let result = answers.result() {
-                ResultsStep(result: result) { next() }
-            }
-        case .setup:
-            SetupStep(weakest: answers.result()?.weakest, failure: failure, work: setUp) { next() }
-        case .ready:
-            if let profile = profiles.first, let program = ReadyProgram.named(profile.programSlug) {
-                PlanReadyStep(name: answers.firstName, program: program, days: profile.trainingDays.count,
-                              weakest: answers.result()?.weakest) { next() }
-            }
-        case .paywall:
-            StartPaywall(name: answers.firstName, onDone: onDone)
+        case .goal: GoalStep(answers: $answers) { go(.numbers) }
+        case .numbers: NumbersStep(answers: $answers) { go(.week) }
+        case .week: WeekStep(answers: $answers) { go(.gym) }
+        case .gym: GymStep(answers: $answers, failure: failure) { finish() }
+        case .paywall: StartPaywall(goal: answers.goalLine(), onDone: onDone)
         }
     }
 
-    // MARK: Moving between screens
+    private func go(_ next: Step) { step = next }
 
-    private func next() {
-        guard let index = Step.allCases.firstIndex(of: step), index + 1 < Step.allCases.count else { return }
-        var upcoming = Step.allCases[index + 1]
-        // Lifts left blank aren't scored; with none, there's nothing to show.
-        if step == .enter { answers.lifts = answers.lifts.filter { $0.weight > 0 && $0.reps > 0 } }
-        if upcoming == .analysis && answers.lifts.isEmpty { upcoming = .setup }
-        if upcoming == .results && answers.result() == nil { upcoming = .setup }
-        go(upcoming)
-    }
-
-    /// Spec: Skip for now goes straight to setting up, with starting loads from the program.
-    private func skipCheck() {
-        answers.lifts = []
-        go(.setup)
-    }
-
-    private func go(_ upcoming: Step) {
-        // The check's in-between screens, and everything once the plan's made, can't be gone back to.
-        if ![.analysis, .setup].contains(step) { history.append(step) }
-        if upcoming == .setup || upcoming == .paywall { history = [] }
-        step = upcoming
-    }
-
+    /// The paywall can't be gone back from: the plan is made by then.
     private func back() {
-        guard let last = history.popLast() else { return }
-        step = last
+        guard step != .paywall, let previous = Step(rawValue: step.rawValue - 1) else { return }
+        step = previous
     }
 
-    private func choices<Value: Hashable>(_ question: String, _ values: [Value], detail: String? = nil, title: @escaping (Value) -> String,
-                                          set: @escaping (Value) -> Void) -> some View {
-        StartQuestion(question, detail: detail) {
-            ForEach(values, id: \.self) { value in
-                StartOption(title(value)) {
-                    set(value)
-                    next()
-                }
-            }
-        }
-    }
-
-    // MARK: Saving
-
-    /// Screen 22: the profile, the program and a goal for the weakest lift. The paywall is owed from here on, even if
-    /// the app's closed before it (RootView shows it again).
-    private func setUp() throws {
-        guard let profile = profiles.first, let pick = answers.program() else { throw StartFailure() }
-        // Only hard mode owes the paywall; freemium's has Not Now.
-        UserDefaults.standard.set(Monetization.current == .hard, forKey: StartFlow.needsProKey)
-        UserDefaults.standard.set(answers.firstName, forKey: StartFlow.nameKey)
-        UserDefaults.standard.set(try? JSONEncoder().encode(answers), forKey: "start.answers")
-        profile.age = answers.age
-        if let weight = answers.weightLb { profile.weightLb = weight }
-        let starts = answers.lifts.filter { pick.program.recentLifts.contains($0.slug) }
-            .map { StartingSet.recent($0.slug, weight: $0.weight, reps: $0.reps, perHand: false) }
-        try Planner.start(pick.program, days: pick.days, equipment: ReadyProgram.equipment(answers.equipment), starts: starts,
-                          profile: profile, in: context)
-        // The weakest lift becomes a goal: about 10% on by the program's end, which AI-designed weeks work toward.
-        if let result = answers.result(), let entry = answers.lifts.first(where: { $0.slug == result.weakest }) {
-            let metric = "\(entry.slug).1rm_lb"
-            if !goals.contains(where: { $0.metric == metric && $0.status == .active }) {
-                let goal = Goal(kind: .training, metric: metric, target: TrainingGenerator.roundTo5(entry.estimatedMax * 1.1), unit: "lb",
-                                deadline: profile.targetDate)
-                goal.baseline = entry.estimatedMax.rounded()
-                context.insert(goal)
-                try context.save()
-            }
+    /// Saves the answers and the plan, then the paywall. Only hard mode owes it (`Monetization`); freemium's has Not Now.
+    private func finish() {
+        failure = nil
+        do {
+            let profile = profiles.first ?? {
+                let profile = Profile(age: answers.age ?? 30, weightLb: answers.bodyWeight ?? 0)
+                context.insert(profile)
+                return profile
+            }()
+            try answers.save(to: profile, in: context)
+            UserDefaults.standard.set(try? JSONEncoder().encode(answers.goalLine()), forKey: Self.goalKey)
+            UserDefaults.standard.set(Monetization.current == .hard, forKey: Self.needsProKey)
+            step = .paywall
+        } catch {
+            failure = "Your plan couldn’t be made. Try again."
         }
     }
 
@@ -196,16 +89,37 @@ struct StartFlow: View {
 
     /// Set once the plan's made in hard mode: until Lifter Pro (or a coach), RootView keeps the paywall over the app.
     static let needsProKey = "start.needsPro"
-    static let nameKey = "start.name"
+    /// Their goal line as the paywall showed it, so the paywall shown again after a relaunch has the same goal and date.
+    static let goalKey = "start.goal"
 
-    static func goalTitle(_ goal: StartAnswers.Goal) -> String {
-        [.stronger: "Get stronger", .muscle: "Build muscle", .leaner: "Lose fat and keep my strength",
-         .consistent: "Train more consistently", .comeback: "Come back after time off"][goal]!
+    /// The saved goal line, for RootView's paywall after a relaunch.
+    static func savedGoal() -> StartAnswers.GoalLine? {
+        UserDefaults.standard.data(forKey: goalKey).flatMap { try? JSONDecoder().decode(StartAnswers.GoalLine.self, from: $0) }
     }
+}
 
-    static func holdbackTitle(_ holdback: StartAnswers.Holdback) -> String {
-        [.noProgram: "I don’t have a program", .missSessions: "I miss sessions", .noProgress: "I don’t know if I’m getting stronger",
-         .plateau: "I’ve plateaued", .unsure: "I’m not sure what to improve"][holdback]!
+extension StartAnswers {
+    /// TKL-1174: every answer where program generation reads it: the ready program started on their days, length and
+    /// equipment, with their style, injuries, age, body weight and recent sets on the profile, and a goal per goal lift.
+    @MainActor func save(to profile: Profile, in context: ModelContext, now: Date = .now, calendar: Calendar = .current) throws {
+        guard let program = program(), hasWeek else { throw StartFlow.StartFailure() }
+        if let age { profile.age = age }
+        if let bodyWeight { profile.weightLb = bodyWeight }
+        profile.style = style.training
+        profile.injuredAreas = hurts.sorted()
+        try Planner.start(program, days: days, equipment: gym.equipment, starts: starts, minutes: minutes, profile: profile,
+                          in: context, now: now, calendar: calendar)
+        let existing = try context.fetch(FetchDescriptor<Goal>())
+        for goal in goals(now: now, calendar: calendar) {
+            let saved = existing.first { $0.metric == goal.metric && $0.status == .active }
+            let row = saved ?? Goal(kind: .training, metric: goal.metric, target: goal.target, unit: goal.unit, now: now)
+            row.target = goal.target
+            row.baseline = goal.baseline
+            row.deadline = profile.targetDate
+            row.updatedAt = now
+            if saved == nil { context.insert(row) }
+        }
+        try context.save()
     }
 }
 
@@ -300,210 +214,161 @@ struct StartBar: View {
     }
 }
 
-// MARK: - Screens 4–14
 
-/// Screen 4: a structured plan against training on your own. Truthful (decision 7, 2026-11-14): no multiplier.
-private struct ChartStep: View {
+// MARK: - The four answer screens
+
+/// 1. Goal: up to two lifts, and the style.
+private struct GoalStep: View {
+    @Binding var answers: StartAnswers
     let next: () -> Void
 
     var body: some View {
-        StartQuestion("A structured plan, built around your lifts", detail: "Every session planned, and each week a little heavier than the last.") {
-            VStack(alignment: .leading, spacing: 14) {
-                ZStack(alignment: .bottomLeading) {
-                    Curve(rise: 0.9).stroke(Plate.current.mark, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                    Curve(rise: 0.35).stroke(Color.inkFaint, style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 6]))
-                }
-                .frame(height: 160)
-                .accessibilityHidden(true)
-                HStack(spacing: 18) {
-                    Label("With Barbrabell", systemImage: "circle.fill").foregroundStyle(Plate.current.mark)
-                    Label("On your own", systemImage: "circle.fill").foregroundStyle(Color.inkFaint)
-                }
-                .font(.footnote.weight(.semibold))
-                .labelStyle(Dot())
+        StartQuestion("What do you want to lift more?", detail: "Pick up to two.") {
+            ForEach(StartAnswers.goalLifts, id: \.slug) { lift in
+                StartOption(lift.name, on: answers.lifts.contains { $0.slug == lift.slug }) { answers.toggle(lift.slug) }
+                    .accessibilityIdentifier("start.lift.\(lift.slug)")
             }
-            .padding(20)
-            .background(Color.fill, in: .rect(cornerRadius: 20))
-        }
-        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", action: next) }
-    }
-
-    private struct Curve: Shape {
-        let rise: Double
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.addCurve(to: CGPoint(x: rect.maxX, y: rect.maxY - rect.height * rise),
-                          control1: CGPoint(x: rect.width * 0.4, y: rect.maxY),
-                          control2: CGPoint(x: rect.width * 0.6, y: rect.maxY - rect.height * rise))
-            return path
-        }
-    }
-
-    private struct Dot: LabelStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            HStack(spacing: 6) { configuration.icon.font(.system(size: 8)); configuration.title.foregroundStyle(Color.inkMuted) }
-        }
-    }
-}
-
-/// Screen 5: age in years, never a date of birth.
-private struct AgeStep: View {
-    @Binding var age: Int
-    let next: () -> Void
-
-    var body: some View {
-        StartQuestion("How old are you?") {
-            Picker("Age", selection: $age) {
-                ForEach(13...90, id: \.self) { Text("\($0)").tag($0) }
+            Text("Your goal").font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 18)
+            ForEach(StartAnswers.Style.allCases, id: \.self) { style in
+                StartOption(style.title, on: answers.style == style) { answers.style = style }
+                    .accessibilityIdentifier("start.style.\(style.rawValue)")
             }
-            .pickerStyle(.wheel)
-            .accessibilityIdentifier("start.age")
         }
-        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", action: next) }
+        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", enabled: answers.hasGoal, action: next) }
     }
 }
 
-/// The ft/in or cm (and lb or kg) switch, kept for the weight and the lifts after it.
-private struct UnitToggle: View {
-    @Binding var metric: Bool
-    let imperial: String
-    let metricName: String
-
-    var body: some View {
-        Picker("Units", selection: $metric) {
-            Text(imperial).tag(false)
-            Text(metricName).tag(true)
-        }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: 200)
-        .frame(maxWidth: .infinity)
-    }
-}
-
-/// Screen 6.
-private struct HeightStep: View {
-    @Binding var inches: Double
-    @Binding var metric: Bool
+/// 2. Your numbers: a recent set per goal lift, or Never done it, then body weight and age.
+private struct NumbersStep: View {
+    @Binding var answers: StartAnswers
     let next: () -> Void
 
     var body: some View {
-        StartQuestion("What’s your height?") {
-            UnitToggle(metric: $metric, imperial: "ft / in", metricName: "cm")
-            if metric {
-                Picker("Height", selection: Binding(get: { Int((inches * 2.54).rounded()) }, set: { inches = Double($0) / 2.54 })) {
-                    ForEach(120...220, id: \.self) { Text("\($0) cm").tag($0) }
+        StartQuestion("Your numbers", detail: "From the last month. We’ll work out your max.") {
+            ForEach(answers.lifts.indices, id: \.self) { index in
+                liftRow(index)
+            }
+            NumberField(title: "Body weight", unit: "lb", id: "start.bodyWeight", value: $answers.bodyWeight)
+            NumberField(title: "Age", unit: "years", id: "start.age",
+                        value: Binding(get: { answers.age.map(Double.init) }, set: { answers.age = $0.map { Int($0) } }))
+        }
+        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", enabled: answers.hasNumbers, action: next) }
+    }
+
+    private func liftRow(_ index: Int) -> some View {
+        let lift = answers.lifts[index]
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(StartAnswers.name(lift.slug)).font(.headline)
+            if !lift.never {
+                HStack(spacing: 10) {
+                    NumberField(title: "Weight", unit: "lb", id: "start.\(lift.slug).weight", value: $answers.lifts[index].weight)
+                    NumberField(title: "Reps", unit: "reps", id: "start.\(lift.slug).reps", value: $answers.lifts[index].reps)
                 }
-                .pickerStyle(.wheel)
+                if let max = lift.estimatedMax {
+                    Text("≈ \(Int(TrainingGenerator.roundTo5(max))) lb max").font(.subheadline).foregroundStyle(Color.inkMuted)
+                }
             } else {
-                HStack(spacing: 0) {
-                    Picker("Feet", selection: Binding(get: { Int(inches.rounded()) / 12 }, set: { inches = Double($0 * 12 + Int(inches.rounded()) % 12) })) {
-                        ForEach(4...7, id: \.self) { Text("\($0) ft").tag($0) }
-                    }
-                    Picker("Inches", selection: Binding(get: { Int(inches.rounded()) % 12 }, set: { inches = Double(Int(inches.rounded()) / 12 * 12 + $0) })) {
-                        ForEach(0...11, id: \.self) { Text("\($0) in").tag($0) }
-                    }
-                }
-                .pickerStyle(.wheel)
+                Text("Week 1 finds your start.").font(.subheadline).foregroundStyle(Color.inkMuted)
             }
+            StartOption("Never done it", on: lift.never) { answers.lifts[index].never.toggle() }
+                .accessibilityIdentifier("start.\(lift.slug).never")
         }
-        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", action: next) }
-        .onAppear {
-            if !metric, Locale.current.measurementSystem != .us { metric = true }
-        }
+        .padding(.bottom, 8)
     }
 }
 
-/// Screen 7: the body weight the strength scores are against.
-private struct WeightStep: View {
-    @Binding var pounds: Double?
-    @Binding var metric: Bool
-    let next: () -> Void
+/// A number typed in a field with its unit; empty or zero is nil.
+private struct NumberField: View {
+    let title: String
+    let unit: String
+    let id: String
+    @Binding var value: Double?
     @State private var typed = ""
-    @FocusState private var focused: Bool
-
-    private var value: Double? {
-        guard let number = Double(typed.replacingOccurrences(of: ",", with: ".")) else { return nil }
-        let lb = metric ? number / 0.45359237 : number
-        return (60...700).contains(lb) ? lb : nil
-    }
 
     var body: some View {
-        StartQuestion("What’s your current weight?") {
-            UnitToggle(metric: $metric, imperial: "lb", metricName: "kg")
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                TextField("0", text: $typed)
-                    .font(.display(44, weight: .semibold)).monospacedDigit()
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.center)
-                    .focused($focused)
-                    .fixedSize()
-                    .accessibilityIdentifier("start.weight")
-                Text(metric ? "kg" : "lb").font(.title3).foregroundStyle(Color.inkMuted)
-            }
-            .frame(maxWidth: .infinity, minHeight: 90)
-            .background(Color.fill, in: .rect(cornerRadius: 16))
-            .onTapGesture { focused = true }
+        HStack {
+            Text(title).foregroundStyle(Color.inkMuted)
+            Spacer(minLength: 8)
+            TextField("0", text: $typed)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .font(.title3.weight(.semibold)).monospacedDigit()
+                .frame(maxWidth: 90)
+                .accessibilityIdentifier(id)
+            Text(unit).font(.subheadline).foregroundStyle(Color.inkMuted)
         }
-        .safeAreaBar(edge: .bottom) {
-            StartBar(title: "Continue", enabled: value != nil) {
-                pounds = value
-                next()
-            }
-        }
-        .onAppear {
-            if let pounds { typed = (metric ? pounds * 0.45359237 : pounds).rounded().formatted() }
-            focused = true
-        }
-        .onChange(of: metric) { _, now in
-            guard let number = Double(typed) else { return }
-            typed = (now ? number * 0.45359237 : number / 0.45359237).rounded().formatted()
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
+        .background(Color.fill, in: .rect(cornerRadius: 14))
+        .onAppear { if let value, value > 0 { typed = value.formatted() } }
+        .onChange(of: typed) { _, now in
+            let number = Double(now.replacingOccurrences(of: ",", with: "."))
+            value = number.flatMap { $0 > 0 ? $0 : nil }
         }
     }
 }
 
-/// Screen 12: what they have, ticked from where they train. Bodyweight only clears the rest.
-private struct EquipmentStep: View {
-    @Binding var have: Set<String>
+/// 3. Your week: the training days, then the session length.
+private struct WeekStep: View {
+    @Binding var answers: StartAnswers
     let next: () -> Void
+    private static let names = ["M", "T", "W", "T", "F", "S", "S"]
+    private static let full = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
     var body: some View {
-        StartQuestion("What equipment do you have?", detail: "Every session uses only what you have.") {
-            ForEach(ReadyProgram.kit, id: \.name) { line in
-                StartOption(line.name, on: have.isSuperset(of: line.equipment)) {
-                    if have.isSuperset(of: line.equipment) { have.subtract(line.equipment) } else { have.formUnion(line.equipment) }
+        StartQuestion("Which days?", detail: "Hard days get spaced apart.") {
+            HStack(spacing: 6) {
+                ForEach(0..<7, id: \.self) { day in
+                    let on = answers.days.contains(day)
+                    Button {
+                        if on { answers.days.removeAll { $0 == day } } else { answers.days = (answers.days + [day]).sorted() }
+                    } label: {
+                        Text(Self.names[day]).font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                            .background(on ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.fill), in: .rect(cornerRadius: 12))
+                            .foregroundStyle(on ? AnyShapeStyle(Plate.current.onAccent) : AnyShapeStyle(.primary))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Self.full[day])
+                    .accessibilityIdentifier("start.day.\(day)")
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            StartOption("Bodyweight only", on: have.isEmpty) { have = [] }
+            Text("How long?").font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 18)
+            ForEach(StartAnswers.minuteChoices, id: \.self) { minutes in
+                StartOption("\(minutes) min", on: answers.minutes == minutes) { answers.minutes = minutes }
+                    .accessibilityIdentifier("start.minutes.\(minutes)")
+            }
         }
-        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", action: next) }
+        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", enabled: answers.hasWeek, action: next) }
     }
 }
 
-/// Screen 14: the first name, used on every screen after it, the paywall's headline too.
-private struct NameStep: View {
-    @Binding var name: String
+/// 4. Gym and body: the equipment preset, then anything that hurts.
+private struct GymStep: View {
+    @Binding var answers: StartAnswers
+    let failure: String?
     let next: () -> Void
-    @FocusState private var focused: Bool
-
-    private var valid: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        StartQuestion("What’s your first name?") {
-            TextField("Your first name", text: $name)
-                .font(.title2.weight(.semibold))
-                .textContentType(.givenName)
-                .textInputAutocapitalization(.words)
-                .autocorrectionDisabled()
-                .submitLabel(.continue)
-                .focused($focused)
-                .onSubmit { if valid { next() } }
-                .padding(.horizontal, 18)
-                .frame(minHeight: 60)
-                .background(Color.fill, in: .rect(cornerRadius: 16))
-                .accessibilityIdentifier("start.name")
+        StartQuestion("Where do you train?") {
+            ForEach(StartAnswers.Gym.allCases, id: \.self) { gym in
+                StartOption(gym.title, on: answers.gym == gym) { answers.gym = gym }
+                    .accessibilityIdentifier("start.gym.\(gym.rawValue)")
+            }
+            Text("Anything hurt?").font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 18)
+            ForEach(StartAnswers.areas, id: \.key) { area in
+                let on = answers.hurts.contains(area.key)
+                StartOption(area.name, on: on) {
+                    if on { answers.hurts.remove(area.key) } else { answers.hurts.insert(area.key) }
+                }
+                .accessibilityIdentifier("start.hurt.\(area.key)")
+            }
+            StartOption("Nothing", on: answers.hurts.isEmpty) { answers.hurts = [] }
+                .accessibilityIdentifier("start.hurt.nothing")
+            if let failure {
+                Text(failure).font(.footnote).foregroundStyle(.red)
+            }
         }
-        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", enabled: valid, action: next) }
-        .onAppear { focused = true }
+        .safeAreaBar(edge: .bottom) { StartBar(title: "Continue", action: next) }
     }
 }

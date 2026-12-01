@@ -744,7 +744,6 @@
       "from": [
         "ClientScreen",
         "ClientsScreen",
-        "StartPaywall",
         "YouScreen"
       ],
       "path": [
