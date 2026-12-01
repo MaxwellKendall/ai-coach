@@ -1,55 +1,229 @@
 import Foundation
 
-/// FIT-454: everything the first-launch quiz asks (the AbMaxx-style spec, screens 2–18), and what it picks from them.
-/// Pure, so the picks are tested; saving to the profile is `StartFlow`'s.
+/// TKL-1174 (first launch v3, the TKL-1173 design): the four answer screens of the "train on your own" door. Only what
+/// program generation reads: goal lifts and style, a recent set per lift, body weight and age, the training days and
+/// session length, the equipment and anything that hurts. Pure, so the picks and the paywall's goal line are tested;
+/// `save(to:in:)` writes them to the profile.
 struct StartAnswers: Codable, Equatable, Sendable {
-    enum Goal: String, Codable, CaseIterable, Sendable { case stronger, muscle, leaner, consistent, comeback }
-    enum Body: String, Codable, CaseIterable, Sendable { case slim, average, athletic, stocky }
-    enum Activity: String, Codable, CaseIterable, Sendable { case low, moderate, high }
-    enum Place: String, Codable, CaseIterable, Sendable { case commercial, home, both, other }
-    enum Holdback: String, Codable, CaseIterable, Sendable { case noProgram, missSessions, noProgress, plateau, unsure }
+    /// The goal screen's style.
+    enum Style: String, Codable, CaseIterable, Sendable {
+        case strengthAndSize, maxStrength, size
 
-    var goal: Goal?
-    var sex: StrengthCheck.Sex?
-    var age = 30
-    var heightIn = 69.0
-    var weightLb: Double?
-    /// The units picked for height and weight; lb and ft/in unless they pick metric.
-    var metric = false
-    var days = 3
-    var body: Body?
-    var activity: Activity?
-    var place: Place?
-    var equipment: Set<String> = []
-    var holdback: Holdback?
-    var name = ""
-    var lifts: [StrengthCheck.Entry] = []
+        var training: TrainingStyle {
+            switch self {
+            case .strengthAndSize: .powerbuilding
+            case .maxStrength: .powerlifting
+            case .size: .hypertrophy
+            }
+        }
 
-    var firstName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    /// The ready program's goal, for `ReadyProgram.matches`.
-    var programGoal: ReadyProgram.Goal { goal == .muscle ? .muscle : .strength }
-
-    /// Where they train, as the equipment it usually means; the next screen starts ticked from it.
-    static func equipment(for place: Place) -> Set<String> {
-        switch place {
-        case .commercial, .both: Set(Profile.allEquipment)
-        case .home: ["barbell", "rack", "bench", "dumbbells", "pull_up_bar"]
-        case .other: []
+        var title: String {
+            switch self {
+            case .strengthAndSize: "Strength and size"
+            case .maxStrength: "Max strength"
+            case .size: "Size"
+            }
         }
     }
 
-    /// The program that fits, and its training days. Lifts given means they've lifted; the check skipped picks a
-    /// program for someone newer, unless they're coming back.
-    func program(in programs: [ReadyProgram] = ReadyProgram.all) -> (program: ReadyProgram, days: [Int])? {
-        let lifted: Bool? = !lifts.isEmpty || goal == .comeback ? true : nil
-        guard let program = ReadyProgram.matches(have: equipment, days: days, goal: programGoal, lifted: lifted, in: programs).first
-                ?? programs.first else { return nil }
-        return (program, ReadyProgram.days(for: program.days(nearest: days)))
+    /// The gym screen's equipment preset.
+    enum Gym: String, Codable, CaseIterable, Sendable {
+        case full, homeBarbell, dumbbells, none
+
+        var equipment: [String] {
+            switch self {
+            case .full: Profile.allEquipment
+            case .homeBarbell: ["barbell", "rack", "bench", "dumbbells", "pull_up_bar"]
+            case .dumbbells: ["dumbbells"]
+            case .none: []
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .full: "Full gym"
+            case .homeBarbell: "Home: barbell and rack"
+            case .dumbbells: "Dumbbells only"
+            case .none: "No equipment"
+            }
+        }
     }
 
-    func result() -> StrengthCheck.Result? {
-        let favored: String? = goal == .stronger ? "back-squat" : nil
-        return StrengthCheck.result(lifts, bodyweight: weightLb ?? 0, sex: sex ?? .unspecified, favoring: favored)
+    /// A goal lift and its recent set; `never` is "Never done it" (week 1 finds the start).
+    struct Lift: Codable, Equatable, Sendable {
+        var slug: String
+        var weight: Double?
+        var reps: Double?
+        var never = false
+
+        init(slug: String, weight: Double? = nil, reps: Double? = nil, never: Bool = false) {
+            self.slug = slug
+            self.weight = weight
+            self.reps = reps
+            self.never = never
+        }
+
+        var hasSet: Bool { !never && (weight ?? 0) > 0 && (reps ?? 0) > 0 }
+        var isAnswered: Bool { never || hasSet }
+
+        /// The recent set's estimated max, nil without one.
+        var estimatedMax: Double? {
+            guard hasSet, let weight, let reps else { return nil }
+            return ProgramPlan.estimatedMax(load: weight, reps: reps)
+        }
+    }
+
+    /// The goal screen's lifts, in this order.
+    static let goalLifts: [(slug: String, name: String)] = [
+        ("back-squat", "Back Squat"), ("bench-press", "Bench Press"), ("deadlift", "Deadlift"),
+        ("standing-military-press", "Overhead Press"), ("pull-up", "Pull-up"),
+    ]
+    static let maxLifts = 2
+    static let minuteChoices = [30, 45, 60, 75, 90]
+    /// The gym screen's areas, as `BodyArea` keys.
+    static let areas: [(key: String, name: String)] = [
+        ("shoulders", "Shoulder"), ("lower_back", "Lower back"), ("knees", "Knee"), ("hips", "Hip"), ("elbows", "Elbow"),
+        ("wrists", "Wrist"),
+    ]
+
+    /// "Back Squat"; a lift off the goal screen by its slug's words ("goblet-squat" → "Goblet Squat").
+    static func name(_ slug: String) -> String {
+        goalLifts.first { $0.slug == slug }?.name ?? slug.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+    }
+
+    var lifts: [Lift] = []
+    var style: Style = .strengthAndSize
+    var bodyWeight: Double?
+    /// Nil until they've said it.
+    var age: Int?
+    /// 0 = Monday.
+    var days: [Int] = [0, 2, 4]
+    var minutes = 60
+    var gym: Gym = .full
+    /// `BodyArea` keys; empty is "nothing".
+    var hurts: Set<String> = []
+
+    /// Picks or unpicks a goal lift; a third is ignored.
+    mutating func toggle(_ slug: String) {
+        if let index = lifts.firstIndex(where: { $0.slug == slug }) {
+            lifts.remove(at: index)
+        } else if lifts.count < Self.maxLifts {
+            lifts.append(Lift(slug: slug))
+        }
+    }
+
+    var hasGoal: Bool { !lifts.isEmpty }
+    var hasNumbers: Bool { lifts.allSatisfy(\.isAnswered) && (bodyWeight ?? 0) > 0 && (13...90).contains(age ?? 0) }
+    var hasWeek: Bool { !days.isEmpty }
+
+    /// Pull-ups are counted in reps, not a max.
+    private static func isReps(_ slug: String) -> Bool { slug == "pull-up" }
+
+    // MARK: The program
+
+    /// The ready program that fits: their equipment and number of days, their style, and whether they've lifted.
+    func program(in programs: [ReadyProgram] = ReadyProgram.all) -> ReadyProgram? {
+        let lifted: Bool? = lifts.contains(where: \.hasSet) ? true : nil
+        let goal: ReadyProgram.Goal = style == .size ? .muscle : .strength
+        return ReadyProgram.matches(have: Set(gym.equipment), days: max(days.count, 1), goal: goal, lifted: lifted, in: programs).first
+            ?? programs.first
+    }
+
+    /// Recent sets, as the program's first sessions are dosed from (`Profile.starts`).
+    var starts: [StartingSet] {
+        lifts.filter(\.hasSet).map { lift in
+            Self.isReps(lift.slug)
+                ? StartingSet(exercise: lift.slug, measurements: [Measurement(metric: "reps", value: lift.reps ?? 0, unit: "reps")])
+                : StartingSet.recent(lift.slug, weight: lift.weight ?? 0, reps: lift.reps ?? 0, perHand: false)
+        }
+    }
+
+    /// The program's deload weeks at their age, as `Profile.program` will have them.
+    func deloads(_ program: ReadyProgram) -> Set<Int> {
+        let plan = ProgramPlan.weeks(count: program.weeks, deloadEvery: AgeTier.of(age: age ?? 0).deloadEveryWeeks)
+        return Set(plan.indices.filter { plan[$0].kind == .deload })
+    }
+
+    /// The program's last day when it starts `now`, as `Planner.start` sets `Profile.targetDate`.
+    static func end(of program: ReadyProgram, now: Date, calendar: Calendar) -> Date {
+        calendar.date(byAdding: .day, value: 7 * program.weeks - 1, to: Week.start(of: now, calendar: calendar))!
+    }
+
+    // MARK: The paywall's goal
+
+    /// "Back Squat 250 lb by Mar 1": the ready program's projection (`ReadyProgram.projection`) for the first goal lift
+    /// it trains as a main lift, else for its own main lift. Nil for a program with no load to promise.
+    struct GoalLine: Codable, Equatable, Sendable {
+        var exercise: String
+        var lift: String
+        var from: Double
+        var target: Double
+        var date: Date
+
+        func sentence(calendar: Calendar = .current) -> String {
+            "A plan that adapts until you hit \(lift) \(Int(target.rounded())) lb by \(dateText(calendar: calendar)), for under $1 a week."
+        }
+
+        func dateText(calendar: Calendar = .current) -> String {
+            var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+            style.calendar = calendar
+            style.timeZone = calendar.timeZone
+            return date.formatted(style)
+        }
+    }
+
+    func goalLine(now: Date = .now, calendar: Calendar = .current) -> GoalLine? {
+        guard let program = program(), let projection = projection(program) else { return nil }
+        return GoalLine(exercise: projection.exercise, lift: Self.name(projection.exercise), from: projection.from, target: projection.end,
+                        date: Self.end(of: program, now: now, calendar: calendar))
+    }
+
+    private func projection(_ program: ReadyProgram) -> ReadyProgram.Projection? {
+        let recents = starts
+        for lift in lifts where program.mainItem(lift.slug) != nil {
+            if let projection = program.projection(days: days.count, deloads: deloads(program),
+                                                   recent: recents.first { $0.exercise == lift.slug }, lift: lift.slug) {
+                return projection
+            }
+        }
+        let main = program.mainLift?.exercise
+        return program.projection(days: days.count, deloads: deloads(program), recent: recents.first { $0.exercise == main })
+    }
+
+    // MARK: Goals
+
+    /// A goal per lift: its max from the recent set, and a target. The projected lift's target is the projection's gain
+    /// on that max; the others gain 1% a week of the program (at most 25%), or start from the age tier's multiple of
+    /// body weight when never done.
+    func goals(now: Date = .now, calendar: Calendar = .current) -> [(metric: String, unit: String, baseline: Double?, target: Double)] {
+        guard let program = program() else { return [] }
+        let line = goalLine(now: now, calendar: calendar)
+        let tier = GoalSuggestions.tier(age: age ?? 35)
+        let gain = min(1.25, 1 + 0.01 * Double(program.weeks))
+        return lifts.compactMap { lift in
+            if Self.isReps(lift.slug) {
+                let start = lift.hasSet ? lift.reps : nil
+                let target = start.map { min($0 * 2, $0 + (Double(program.weeks) / 2).rounded(.down)) } ?? Double(tier.pullUps)
+                return ("\(lift.slug).reps", "reps", start, target)
+            }
+            let max = lift.estimatedMax?.rounded()
+            var target: Double?
+            if let line, line.exercise == lift.slug, line.target > 0 {
+                target = max.map { $0 * line.target / Swift.max(line.from, 1) }
+                    ?? ProgramPlan.estimatedMax(load: line.target, reps: 5)
+            } else if let max {
+                target = max * gain
+            } else if let weight = bodyWeight {
+                let multiple = switch lift.slug {
+                case "back-squat": tier.squat
+                case "deadlift": tier.hinge
+                default: tier.push
+                }
+                target = weight * multiple
+            }
+            guard let target else { return nil }
+            let rounded = TrainingGenerator.roundTo5(target)
+            return ("\(lift.slug).1rm_lb", "lb", max, Swift.max(rounded, (max ?? 0) + 5))
+        }
     }
 }

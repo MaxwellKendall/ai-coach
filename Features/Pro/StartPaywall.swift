@@ -1,25 +1,24 @@
 import SwiftUI
 import StoreKit
 
-/// FIT-456: the paywall at the end of the first launch (spec screen 24). Lifter Pro yearly is picked, monthly is the
-/// other choice, and Coach Pro is a row of its own. In hard mode there's no way past it but a plan: no close button, no
-/// Free. In freemium (FIT-454's switch) Not Now opens the free app.
-/// Guideline 3.1.2: the App Store's real prices, a savings badge worked out from them, the trial only when this Apple
+/// FIT-456, TKL-1174 (first launch v3, the TKL-1173 design): the one paywall at the end of the first launch. Their goal
+/// card and the sentence from the real projection (`StartAnswers.goalLine`), then Lifter Pro yearly picked with the trial,
+/// monthly the other choice. In hard mode there's no way past it but a purchase or a restore: no close button, no Not
+/// Now (Restore Purchases is in its place). In freemium (FIT-454's switch) Not Now still opens the free app.
+/// Guideline 3.1.2: the App Store's real prices, "Best value" on yearly, the trial only when this Apple
 /// Account can have it, the renewal terms always on screen, Restore Purchases, Terms of Use and the Privacy Policy.
 /// No sign-in: the purchase is the Apple Account's, and signing in later registers it to an account (`Pro.signedIn`).
 struct StartPaywall: View {
-    let name: String
+    let goal: StartAnswers.GoalLine?
     var onDone: () -> Void
     @Environment(Pro.self) private var pro
     @Environment(\.purchase) private var purchase
     @State private var products: [Product] = []
-    @State private var coachProducts: [Product] = []
     @State private var loaded = false
     @State private var selected = StoreProducts.lifterYearly
     @State private var trialEligible = false
     @State private var working = false
     @State private var message: String?
-    @State private var coach = false
 
     private let plan = StoreProducts.Plan.lifter
     private var yearly: Product? { products.first { $0.id == plan.yearly } }
@@ -33,27 +32,19 @@ struct StartPaywall: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(name.isEmpty ? "Unlock your plan" : "\(name), unlock your plan").font(.display(34, weight: .bold)).tracking(-0.4)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("paywall.headline")
-                    Text("Your plan is ready. Subscribe to start week 1.").font(.title3).foregroundStyle(Color.inkMuted)
-                }
-                .padding(.top, 24)
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(PaywallView.benefits(.lifter), id: \.title) { benefit in
-                        Label(benefit.title, systemImage: "checkmark").font(.body.weight(.medium))
-                    }
-                    Label("Logging, history and progress", systemImage: "checkmark").font(.body.weight(.medium))
-                }
+                goalCard.padding(.top, 24)
+                Text(goal?.sentence() ?? "A plan that adapts to how you actually lift, for under $1 a week.")
+                    .font(.display(26, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("paywall.headline")
                 if !loaded {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 160)
                 } else if products.isEmpty {
                     Text("The App Store isn’t answering. Check your connection and try again.").font(.subheadline).foregroundStyle(Color.inkMuted)
-                    Button("Try Again") { Task { await load() } }
+                        .accessibilityIdentifier("paywall.error")
+                    Button("Try Again") { Task { await load() } }.accessibilityIdentifier("paywall.retry")
                 } else {
                     VStack(spacing: 10) {
-                        if let yearly { option(yearly, badge: Self.savings(yearly: yearly.price, monthly: monthly?.price)) }
+                        if let yearly { option(yearly, badge: "Best value") }
                         if let monthly { option(monthly, badge: nil) }
                     }
                     if let message {
@@ -62,7 +53,6 @@ struct StartPaywall: View {
                     Text(terms).font(.footnote).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("paywall.terms.renewal")
                 }
-                coachRow
                 footer
             }
             .padding(.horizontal, 24)
@@ -74,7 +64,7 @@ struct StartPaywall: View {
             Button { if let product { Task { await buy(product) } } } label: {
                 Group {
                     if working { ProgressView() } else {
-                        Text(trialDays.map { "Start \($0)-Day Free Trial" } ?? "Subscribe")
+                        Text(trialDays.map { "Try it free for \($0) days" } ?? "Subscribe")
                     }
                 }
                 .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
@@ -96,7 +86,6 @@ struct StartPaywall: View {
         .screenBackground()
         .task { await load() }
         .onChange(of: pro.lifterPro || pro.coachPro, initial: true) { _, has in if has { onDone() } }
-        .sheet(isPresented: $coach) { PaywallView(plan: .coach) }
     }
 
     private func option(_ product: Product, badge: String?) -> some View {
@@ -114,9 +103,14 @@ struct StartPaywall: View {
                                 .padding(.horizontal, 8).padding(.vertical, 3).background(.tint, in: .capsule)
                         }
                     }
-                    if isYearly {
-                        Text("About \((product.price / 12).formatted(product.priceFormatStyle))/month, billed yearly")
-                            .font(.subheadline).foregroundStyle(Color.inkMuted)
+                    if isYearly, let days = yearlyTrialDays {
+                        Text("\(days) days free, then \(product.displayPrice)/yr").font(.subheadline).foregroundStyle(Color.inkMuted)
+                            .accessibilityIdentifier("paywall.yearly.trial")
+                        Text("We’ll remind you 2 days before it ends.").font(.footnote).foregroundStyle(Color.inkMuted)
+                    } else if isYearly {
+                        Text("\(product.displayPrice)/yr").font(.subheadline).foregroundStyle(Color.inkMuted)
+                    } else {
+                        Text("\(product.displayPrice)/mo").font(.subheadline).foregroundStyle(Color.inkMuted)
                     }
                 }
                 Spacer()
@@ -138,26 +132,26 @@ struct StartPaywall: View {
                                        month: monthly?.displayPrice ?? StoreProducts.lifterMonthlyFallback, trialDays: trialDays)
     }
 
-    /// Coach Pro, there and never picked for them.
-    private var coachRow: some View {
-        Button { coach = true } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Coaching clients? Coach Pro").font(.subheadline.weight(.semibold))
-                    if !coachProducts.isEmpty {
-                        Text(coachProducts.sorted { a, _ in a.id == StoreProducts.coachMonthly }.map(PaywallView.price).joined(separator: " or "))
-                            .font(.footnote).foregroundStyle(Color.inkMuted)
-                    }
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkFaint)
+    /// Their goal: the lift, where it starts, the target and the date. A placeholder card; the motion comes with TKL-1175.
+    @ViewBuilder private var goalCard: some View {
+        if let goal {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Your goal").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkMuted)
+                Text("\(goal.lift) \(Int(goal.target.rounded())) lb").font(.display(34, weight: .bold)).monospacedDigit()
+                Text("From \(Int(goal.from.rounded())) lb, by \(goal.dateText())").font(.subheadline).foregroundStyle(Color.inkMuted)
             }
-            .padding(.horizontal, 16).frame(minHeight: 56)
-            .background(Color.fill, in: .rect(cornerRadius: 14))
-            .contentShape(.rect)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+            .background(Color.fill, in: .rect(cornerRadius: 20))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("paywall.goal")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("paywall.coachPro")
+    }
+
+    /// The yearly plan's free trial, when this Apple Account can have it.
+    private var yearlyTrialDays: Int? {
+        guard trialEligible, let offer = yearly?.subscription?.introductoryOffer, offer.paymentMode == .freeTrial else { return nil }
+        return PaywallView.days(offer.period)
     }
 
     private var footer: some View {
@@ -175,18 +169,9 @@ struct StartPaywall: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// "Save 44%": yearly against twelve months of monthly, from the App Store's own prices, rounded down.
-    nonisolated static func savings(yearly: Decimal, monthly: Decimal?) -> String? {
-        guard let monthly, monthly > 0 else { return nil }
-        let saved = NSDecimalNumber(decimal: 1 - yearly / (monthly * 12)).doubleValue
-        let percent = Int((saved * 100).rounded(.down))
-        return percent > 0 ? "Save \(percent)%" : nil
-    }
-
     private func load() async {
         loaded = false
         products = (try? await Product.products(for: plan.products)) ?? []
-        coachProducts = (try? await Product.products(for: StoreProducts.Plan.coach.products)) ?? []
         loaded = true
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "trialEligible") { trialEligible = true; return }

@@ -349,7 +349,7 @@ struct RootView: View {
             .tint(Self.accent)
         }
         .fullScreenCover(isPresented: Binding(get: { paywalled }, set: { _ in })) {
-            StartPaywall(name: UserDefaults.standard.string(forKey: StartFlow.nameKey) ?? "") {}
+            StartPaywall(goal: StartFlow.savedGoal()) {}
                 .interactiveDismissDisabled()
                 .tint(Self.accent)
         }
