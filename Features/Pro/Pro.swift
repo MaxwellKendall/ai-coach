@@ -270,12 +270,22 @@ final class Pro {
 
     // MARK: Reminders
 
-    static let reminderID = "pro.trial.reminder"
+    nonisolated static let reminderID = "pro.trial.reminder"
 
     /// FIT-120: two days before the trial turns into a paid year, said plainly; nil once that's passed.
     nonisolated static func reminderDate(trialEnds: Date, now: Date = .now) -> Date? {
         let date = trialEnds.addingTimeInterval(-2 * 24 * 3600)
         return date > now ? date : nil
+    }
+
+    /// TKL-1099: the trial or gift reminder that's really pending, if any; nil when permission was declined or adding it
+    /// failed, so the status page never promises a reminder that won't come.
+    nonisolated static func scheduledReminder(in pending: [UNNotificationRequest]) -> Date? {
+        pending.first { $0.identifier == reminderID }.flatMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }
+    }
+
+    static func scheduledReminder() async -> Date? {
+        scheduledReminder(in: await UNUserNotificationCenter.current().pendingNotificationRequests())
     }
 
     /// FIT-122: two weeks before a gift's year ends, the offer to keep going; nil once that's passed.
@@ -294,11 +304,12 @@ final class Pro {
         if let trialEnds, let reminder = Self.reminderDate(trialEnds: trialEnds) {
             date = reminder
             content.title = "Your free trial ends in 2 days"
-            content.body = "Lifter Pro renews on \(trialEnds.formatted(.dateTime.month(.wide).day())). To cancel, go to Settings › Apple Account › Subscriptions."
+            content.body = "Lifter Pro renews on \(trialEnds.formatted(.dateTime.month(.wide).day())). To cancel, at least 24 hours before, go to Settings › Apple Account › Subscriptions."
         } else if !access.lifterInStore, let giftUntil, let reminder = Self.giftReminderDate(until: giftUntil) {
             date = reminder
-            content.title = "Your gift of Pro ends in 2 weeks"
-            content.body = "It runs until \(giftUntil.formatted(.dateTime.month(.wide).day())). Subscribe in the app to keep your coach planning."
+            let said = PaywallCopy.giftReminder(until: giftUntil.formatted(.dateTime.month(.wide).day()))
+            content.title = said.title
+            content.body = said.body
         } else {
             return
         }

@@ -8,15 +8,13 @@ struct ProOfferBar: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pro.trialEligible ? "Your program is ready" : "Your program is paused").font(.headline)
-                Text("Your coach plans every week of it with Pro. Logging, progress and groups stay free.")
+                Text(PaywallCopy.offerBarDetail)
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Button { pro.paywall = true } label: {
-                Text(Self.title(trialEligible: pro.trialEligible)).font(.headline).frame(maxWidth: .infinity, minHeight: 54)
-                    .foregroundStyle(Color(.systemBackground))
-                    .background(Color.primary, in: .capsule)
+                Text(Self.title(trialEligible: pro.trialEligible))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.primary)
         }
         .padding(18)
         .background(.bar, in: .rect(cornerRadius: 24))

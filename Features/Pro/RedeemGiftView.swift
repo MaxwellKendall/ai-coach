@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// FIT-122: a gift of Pro, redeemed on the account (bought on the web, barbrabell.com/gift). From You, or a gift's
-/// link with the code filled in. The year is kept with the account, so it asks to sign in first.
+/// link with the code filled in. The year is kept with the account, so it asks to sign in first. A gift is Lifter Pro
+/// (TKL-1099).
 struct RedeemGiftView: View {
     @Environment(Account.self) private var account
     @Environment(Pro.self) private var pro
@@ -17,12 +18,14 @@ struct RedeemGiftView: View {
         Form {
             if let until {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: "gift.fill").font(.largeTitle)
-                        Text("Pro is yours").font(.title2.bold())
-                        Text("Your coach runs your program until \(until.formatted(.dateTime.month(.wide).day().year())). Nothing is charged after it.")
-                            .foregroundStyle(.secondary)
+                    VStack(spacing: 10) {
+                        Image(systemName: "gift.fill").font(.largeTitle).foregroundStyle(Plate.current.mark)
+                        Text(PaywallCopy.giftTitle).font(.title2.bold()).accessibilityIdentifier("gift.done")
+                        Text(PaywallCopy.giftSuccess(until: until.formatted(.dateTime.month(.abbreviated).day().year())))
+                            .foregroundStyle(Color.inkMuted).multilineTextAlignment(.center)
+                        Button("See next week") { dismiss() }.buttonStyle(.primary).padding(.top, 6)
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 }
             } else {
@@ -40,22 +43,21 @@ struct RedeemGiftView: View {
                     if let failure {
                         Text(failure).foregroundStyle(.red)
                     } else {
-                        Text("It's on the gift card, or in its link. A year of Pro starts today.")
+                        Text("It's on the gift card, or in its link. A year of Lifter Pro starts today.")
                     }
                 }
                 Section {
                     Button(action: redeem) {
-                        HStack {
-                            Text(account.user == nil ? "Sign in and redeem" : "Redeem")
-                            if working { Spacer(); ProgressView() }
-                        }
+                        Text(working ? "Redeeming…" : account.user == nil ? "Sign in and redeem" : "Redeem")
                     }
                     .disabled(InviteLink.gift(code) == nil || working)
                 } footer: {
-                    if account.user == nil { Text("Your year of Pro is kept with your account.") }
+                    if account.user == nil { Text("Your year of Lifter Pro is kept with your account.") }
                 }
             }
         }
+        .themedList()
+        .tint(Plate.current.accent)
         .navigationTitle("Redeem a gift")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

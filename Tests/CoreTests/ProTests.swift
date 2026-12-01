@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import AICoach
 
 /// FIT-120: the trial's reminder and timeline. Buying Pro is checked against AICoach.storekit by running from Xcode
@@ -12,6 +13,17 @@ struct ProTests {
         #expect(Pro.reminderDate(trialEnds: ends, now: now) == ends.addingTimeInterval(-2 * 24 * 3600))
         // A day before the end, it's too late to remind.
         #expect(Pro.reminderDate(trialEnds: now.addingTimeInterval(24 * 3600), now: now) == nil)
+    }
+
+    /// TKL-1099 verify: the status page names the reminder only from a notification that's really pending.
+    @Test func theReminderShownIsTheOneScheduled() throws {
+        let when = DateComponents(calendar: .current, year: 2030, month: 12, day: 9, hour: 10, minute: 0)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: when, repeats: false)
+        let reminder = UNNotificationRequest(identifier: Pro.reminderID, content: UNNotificationContent(), trigger: trigger)
+        let other = UNNotificationRequest(identifier: "workout.rest", content: UNNotificationContent(), trigger: trigger)
+        #expect(Pro.scheduledReminder(in: [other, reminder]) == trigger.nextTriggerDate())
+        #expect(Pro.scheduledReminder(in: [other]) == nil, "declined or failed: nothing pending, nothing promised")
+        #expect(Pro.scheduledReminder(in: []) == nil)
     }
 
     @Test func theTimelineSaysWhenItsBilled() {

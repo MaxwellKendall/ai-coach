@@ -26,14 +26,14 @@ final class PaywallScreenshotUITests: XCTestCase {
         app.launch()
 
         // The App Store's products, with their prices, once loaded.
-        // Lifter Pro's approved layout leads with the yearly button; Coach Pro lists both plans.
-        let first = plan == "lifter" ? app.buttons["paywall.buy"] : app.buttons["paywall.yearly"]
-        XCTAssertTrue(first.waitForExistence(timeout: 30), "The \(plan) paywall's products didn't load.")
+        // TKL-1099: both plans share one picker (yearly with its saving, monthly) and a pinned buy button.
+        XCTAssertTrue(app.buttons["paywall.yearly"].waitForExistence(timeout: 30), "The \(plan) paywall's products didn't load.")
         XCTAssertTrue(app.buttons["paywall.monthly"].exists)
-        XCTAssertTrue(app.buttons["paywall.buy"].exists)
+        XCTAssertTrue(app.buttons["paywall.buy"].isEnabled)
+        XCTAssertTrue(app.staticTexts["paywall.headline"].exists)
         if plan == "lifter" {
-            XCTAssertTrue(app.staticTexts["paywall.headline"].exists)
-            XCTAssertTrue(app.staticTexts["paywall.yearly.price"].exists)
+            XCTAssertTrue(app.buttons["paywall.yearly"].label.contains("14 days free"))
+            XCTAssertTrue(app.descendants(matching: .any)["paywall.timeline"].exists)
         }
         XCTAssertTrue(app.staticTexts["paywall.terms.renewal"].exists)
         XCTAssertTrue(app.staticTexts[plan == "lifter" ? "Lifter Pro" : "Coach Pro"].exists)
@@ -48,6 +48,12 @@ final class PaywallScreenshotUITests: XCTestCase {
             if cancel.waitForExistence(timeout: 2) { cancel.tap() }
         }
         XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 1))
+        // TKL-1099: the proof card leads, so scroll to where both prices, the renewal terms and the links are on
+        // screen together with the pinned buy button: that's what App Review needs to see.
+        for _ in 0..<3 where !app.buttons["paywall.restore"].isHittable { app.swipeUp() }
+        XCTAssertTrue(app.buttons["paywall.yearly"].isHittable, "The prices aren't on screen in the \(plan) screenshot.")
+        XCTAssertTrue(app.buttons["paywall.monthly"].isHittable)
+        XCTAssertTrue(app.buttons["paywall.restore"].isHittable)
         sleep(1)
         XCTAssertFalse(app.statusBars.buttons["breadcrumb"].exists, "The status bar shows a link back to another app.")
 

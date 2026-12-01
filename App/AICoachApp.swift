@@ -44,11 +44,15 @@ struct AICoachApp: App {
         }
     }
 
-    /// `-paywall lifter` or `-paywall coach` (Debug): that plan's paywall alone, for its review screenshot (FIT-437).
+    /// `-paywall lifter` or `-paywall coach` (Debug): that plan's paywall alone, for its review screenshot (FIT-437);
+    /// `-paywall start`, the first launch's.
     @ViewBuilder private var root: some View {
         #if DEBUG
         if let plan = UserDefaults.standard.string(forKey: "paywall").flatMap(StoreProducts.Plan.init(rawValue:)) {
             PaywallView(plan: plan)
+        } else if UserDefaults.standard.string(forKey: "paywall") == "start" {
+            // `-paywall start`: the first launch's paywall alone (TKL-1099), with `-monetization hard|freemium`.
+            StartPaywall(name: "Sam") {}
         } else if let state = UserDefaults.standard.string(forKey: "widgets") {
             // `-widgets workout` (rest, done, setup, nodata): the today widget's families in that state (TKL-802).
             WidgetGallery(state: state)

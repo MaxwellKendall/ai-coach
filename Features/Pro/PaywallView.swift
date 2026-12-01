@@ -1,5 +1,6 @@
 import SwiftUI
 import StoreKit
+import SwiftData
 
 /// FIT-83, FIT-120, FIT-437: a plan's offer (AppMode.offers). Lifter Pro, AI-designed weeks (FIT-426) for a lifter on
 /// their own, appears at AI-planning entry points (Program's "Plan this/next week with AI", You's plan row), never after onboarding
@@ -14,57 +15,65 @@ struct PaywallView: View {
     @Environment(Account.self) private var account
     @Environment(\.dismiss) private var dismiss
     @Environment(\.purchase) private var purchase
+    @Query private var plans: [Plan]
     @State private var products: [Product] = []
     @State private var loaded = false
     @State private var selected = ""
     @State private var trialEligible = false
+    /// Whether the App Store has said if the trial is still there; until then the new-customer page shows.
+    @State private var eligibilityKnown = false
+    /// When this Apple Account's last Lifter Pro ended, for a lapsed lifter.
+    @State private var ended: Date?
     @State private var working = false
     @State private var message: String?
     @State private var signingIn = false
     @State private var managing = false
+    /// StoreKit's verified renewal info for the plan's subscription; nil until known (TKL-1099 verify).
+    @State private var autoRenews: Bool?
+    /// The reminder actually pending, not one worked out from the trial's end.
+    @State private var reminder: Date?
 
     private var product: Product? { products.first { $0.id == selected } ?? products.first }
-    /// The selected product's free trial, while this Apple Account can still have it.
-    private var trial: Product.SubscriptionOffer? {
+    private var yearly: Product? { products.first { $0.id == plan.yearly } }
+    private var monthly: Product? { products.first { $0.id == plan.monthly } }
+    private var signedOut: Bool { account.user == nil && account.isAvailable }
+    /// TKL-1099: a lifter whose Lifter Pro lapsed: Apple won't give the trial twice.
+    private var lapsed: Bool { plan.hasTrial && eligibilityKnown && !trialEligible }
+
+    /// A product's free trial in days, while this Apple Account can still have it.
+    private func trialDays(_ product: Product?) -> Int? {
         guard plan.hasTrial, trialEligible, let offer = product?.subscription?.introductoryOffer, offer.paymentMode == .freeTrial else { return nil }
-        return offer
+        return Self.days(offer.period)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if plan == .lifter {
-                        lifterHeader
-                    } else {
-                        header
-                        VStack(alignment: .leading, spacing: 16) {
-                            ForEach(Self.benefits(plan), id: \.title) { benefit in row(benefit) }
-                        }
-                        Text(Self.stillFree(plan)).font(.footnote).foregroundStyle(Color.inkMuted)
-                    }
-                    if pro.has(plan) {
-                        subscribed
-                    } else if plan == .lifter {
-                        lifterOffer
-                    } else {
-                        offer
-                    }
-                    footer
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                if pro.has(plan) { subscribed } else { offerPage }
             }
+            .scrollBounceBehavior(.basedOnSize)
             .screenBackground()
+            .safeAreaBar(edge: .bottom) {
+                if !pro.has(plan) { buyBar }
+            }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(pro.has(plan) ? "Done" : "Not Now") { dismiss() }.accessibilityIdentifier("paywall.close")
+                if pro.has(plan) {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.accessibilityIdentifier("paywall.close")
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Not Now") { dismiss() }.accessibilityIdentifier("paywall.close")
+                    }
                 }
             }
         }
+        // Sheets don't inherit the app's tint: without it the button and the picker go system blue.
+        .tint(Plate.current.accent)
         .accessibilityIdentifier("paywall.\(plan.rawValue)")
         .task { await load() }
+        // Again after Apple's sheet closes: auto-renew may have been turned off there.
+        .task(id: managing) { if !managing { await loadStatus() } }
         .sheet(isPresented: $signingIn) {
             SignInSheet(reason: "Sign in first, so \(plan.name) is on your account: in the app, on the web and in Claude.")
                 .presentationDetents([.medium])
@@ -72,213 +81,213 @@ struct PaywallView: View {
         .manageSubscriptionsSheet(isPresented: $managing)
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(plan.name).font(.display(34, weight: .bold)).tracking(-0.4)
-            Text(plan == .lifter ? "Your training, planned by AI from what you lift." : "Your roster, coached from Claude.")
-                .font(.title3).foregroundStyle(.secondary)
-        }
-        .padding(.top, 16)
-    }
-
-    private var lifterHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Lifter Pro").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(Self.lifterHeadline).font(.display(34, weight: .bold)).tracking(-0.4)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("paywall.headline")
-            Text(Self.lifterSubhead)
-                .font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.top, 16)
-    }
-
     // MARK: The offer
 
-    private var yearly: Product? { products.first { $0.id == plan.yearly } }
-    private var monthly: Product? { products.first { $0.id == plan.monthly } }
-    private var yearPrice: String { yearly?.displayPrice ?? StoreProducts.lifterYearlyFallback }
-    private var monthPrice: String { monthly?.displayPrice ?? StoreProducts.lifterMonthlyFallback }
-    private var perMonth: String {
-        yearly.map { ($0.price / 12).formatted($0.priceFormatStyle) } ?? StoreProducts.lifterPerMonthFallback
-    }
-    private var yearlyTrial: Product.SubscriptionOffer? {
-        guard trialEligible, let offer = yearly?.subscription?.introductoryOffer, offer.paymentMode == .freeTrial else { return nil }
-        return offer
-    }
-
-    /// Lifter Pro: yearly leads with the trial, monthly is the smaller way out.
-    @ViewBuilder private var lifterOffer: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !loaded {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-            } else if products.isEmpty {
-                Text("The App Store isn't answering. Check your connection and try again.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button("Try Again") { Task { await load() } }
-            } else {
-                let trialDays = yearlyTrial.map { Self.days($0.period) }
-                Button {
-                    if account.user == nil, account.isAvailable { signingIn = true } else if let yearly { Task { await buy(yearly) } }
-                } label: {
-                    Group {
-                        if working { ProgressView() } else {
-                            Text(trialEligible ? Self.lifterTrialButton(days: trialDays ?? StoreProducts.trialDays) : Self.lifterTrialButton(days: nil))
-                        }
-                    }
-                    .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
-                }
-                .buttonStyle(.primary)
-                .disabled(working || yearly == nil)
-                .accessibilityIdentifier("paywall.buy")
-                Text(Self.lifterYearlyLine(year: yearPrice, perMonth: perMonth, trial: trialEligible))
-                    .font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("paywall.yearly.price")
-                Text(Self.lifterRenewalTerms(year: yearPrice, month: monthPrice, trialDays: trialEligible ? (trialDays ?? StoreProducts.trialDays) : nil))
-                    .font(.footnote).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("paywall.terms.renewal")
-                Button {
-                    if account.user == nil, account.isAvailable { signingIn = true } else if let monthly { Task { await buy(monthly) } }
-                } label: {
-                    Text(Self.lifterMonthlyLine(month: monthPrice)).font(.subheadline).frame(maxWidth: .infinity, minHeight: 40)
-                }
-                .buttonStyle(.secondary)
-                .disabled(working || monthly == nil)
-                .accessibilityIdentifier("paywall.monthly")
+    private var offerPage: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            header
+            if plan == .lifter { WeekProofCard() } else { ClaudeProofCard() }
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(Self.benefits(plan), id: \.title) { PaywallBenefit(symbol: $0.symbol, title: $0.title, detail: $0.detail) }
+                Text(Self.stillFree(plan)).font(.footnote).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
             }
-            if let message {
-                Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("paywall.message")
+            PlanPicker(plan: plan, products: products, loaded: loaded, selected: $selected, trialDays: trialDays) {
+                Task { await load() }
             }
-        }
-    }
-
-    @ViewBuilder private var offer: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !loaded {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-            } else if products.isEmpty {
-                Text("The App Store isn't answering. Check your connection and try again.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button("Try Again") { Task { await load() } }
-            } else {
-                ForEach(products) { product in option(product) }
-                if let trial, let product {
-                    timeline(trial, product)
-                }
-                buy
-                Text(terms).font(.footnote).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
+            if loaded, !products.isEmpty, let product, let days = trialDays(product) {
+                timeline(days: days, price: Self.price(product))
+            }
+            if loaded, !products.isEmpty {
+                Text(terms).font(.caption).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("paywall.terms.renewal")
             }
-            if let message {
-                Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("paywall.message")
-            }
+            PaywallLegal(working: working) { Task { await restore() } }
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 16)
     }
 
-    private func option(_ product: Product) -> some View {
-        let on = product.id == self.product?.id
-        let yearly = product.id == plan.yearly
-        return Button { withAnimation(.tap) { selected = product.id } } label: {
-            HStack(spacing: 14) {
-                Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title2)
-                    .foregroundStyle(on ? Color.primary : Color.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(yearly ? "Yearly" : "Monthly").font(.headline)
-                    if plan.hasTrial, trialEligible, let offer = product.subscription?.introductoryOffer, offer.paymentMode == .freeTrial {
-                        Text("\(Self.length(offer.period)) free").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Text(Self.price(product)).font(.headline).monospacedDigit()
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity)
-            .background(Color.fill, in: .rect(cornerRadius: 18))
-            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(on ? Color.primary : .clear, lineWidth: 2) }
-            .contentShape(.rect)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PlanPill(name: plan.name)
+            Text(plan == .coach ? "Your roster, coached from Claude." : lapsed ? PaywallCopy.welcomeBack : Self.lifterHeadline)
+                .font(.display(34, weight: .bold)).tracking(-0.4)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("paywall.headline")
+            Text(plan == .coach ? "Program and review every client from your own Claude. Coaching in the app stays free."
+                 : lapsed ? PaywallCopy.lapsedSubhead(ended: ended?.formatted(.dateTime.month(.abbreviated).day())) : Self.lifterSubhead)
+                .font(.title3).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(yearly ? "paywall.yearly" : "paywall.monthly")
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// Blinkist's trial timeline: no surprise on the day it's billed.
-    private func timeline(_ trial: Product.SubscriptionOffer, _ product: Product) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Self.timeline(trialDays: Self.days(trial.period), plan: plan.name, price: Self.price(product)), id: \.day) { step in
+    private func timeline(days: Int, price: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(Self.timeline(trialDays: days, plan: plan.name, price: price).enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(step.day).font(.subheadline.weight(.semibold)).frame(width: 64, alignment: .leading)
-                    Text(step.what).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Circle().fill(index == 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.fillStrong)).frame(width: 12, height: 12)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(step.day).font(.subheadline.weight(.semibold))
+                        Text(step.what).font(.subheadline).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
         .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.fill, in: .rect(cornerRadius: 18))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("paywall.timeline")
     }
 
-    private var buy: some View {
-        Button {
-            if account.user == nil, account.isAvailable { signingIn = true } else if let product { Task { await buy(product) } }
-        } label: {
-            Group {
-                if working { ProgressView() } else { Text(buyTitle) }
-            }
-            .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+    private var buyBar: some View {
+        let ready = loaded && product != nil
+        let yearlyPicked = product?.id == plan.yearly
+        let days = trialDays(product)
+        let price = product?.displayPrice ?? ""
+        return PaywallBuyBar(
+            title: PaywallCopy.buyTitle(trialDays: days, price: price, yearly: yearlyPicked, signedOut: signedOut),
+            under: ready ? PaywallCopy.underButton(plan: plan, trialDays: days, price: price, yearly: yearlyPicked, signedOut: signedOut) : nil,
+            working: working, disabled: !ready, message: message
+        ) {
+            if signedOut { signingIn = true } else if let product { Task { await buy(product) } }
         }
-        .buttonStyle(.primary)
-        .disabled(working || product == nil)
-        .accessibilityIdentifier("paywall.buy")
-    }
-
-    private var buyTitle: String {
-        if account.user == nil, account.isAvailable { return "Sign In to Subscribe" }
-        return trial.map { "Try Free for \(Self.length($0.period).capitalized)" } ?? "Subscribe"
     }
 
     private var terms: String {
+        if plan == .lifter {
+            return Self.lifterRenewalTerms(year: yearly?.displayPrice ?? StoreProducts.lifterYearlyFallback,
+                                           month: monthly?.displayPrice ?? StoreProducts.lifterMonthlyFallback, trialDays: trialDays(product))
+        }
         guard let product else { return "" }
-        return Self.renewalTerms(plan: plan, price: Self.price(product), trial: trial.map { Self.adjective(value: $0.period.value, unit: $0.period.unit) })
+        return Self.renewalTerms(plan: plan, price: Self.price(product), trial: nil)
     }
 
-    // MARK: With the plan
+    // MARK: With the plan: a status page, not the sales page again
+
+    private var entitlement: StoreEntitlement? {
+        pro.store.filter { StoreProducts.plan(of: $0.productID) == plan && !$0.revoked }.max { ($0.expires ?? .distantFuture) < ($1.expires ?? .distantFuture) }
+    }
+    private var bySource: String? { pro.sources[plan] }
+    private var onWeb: Bool { !pro.inAppStore(plan) && bySource == "stripe" }
+
+    private var trialEnds: Date? {
+        #if DEBUG
+        // `-trialDaysLeft N`: in a trial ending in N days, for PaywallStatesUITests (only this page sees it).
+        if let days = UserDefaults.standard.object(forKey: "trialDaysLeft") as? Int ?? Int(UserDefaults.standard.string(forKey: "trialDaysLeft") ?? "") {
+            return Date.now.addingTimeInterval(Double(days) * 24 * 3600)
+        }
+        #endif
+        return pro.trialEnds
+    }
+
+    private var status: PaywallCopy.Status {
+        let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        let entitled = entitlement
+        let price = entitled.flatMap { e in products.first { $0.id == e.productID } }.map(Self.price)
+        if plan == .lifter, let ends = trialEnds {
+            return .init(trialEnds: ends.formatted(day), reminder: reminder?.formatted(day), price: price, autoRenews: autoRenews)
+        }
+        if let expires = entitled?.expires { return .init(until: expires.formatted(day), price: price, autoRenews: autoRenews) }
+        if onWeb { return .init(web: true) }
+        if plan == .lifter, let gift = pro.giftUntil, gift > .now { return .init(giftUntil: gift.formatted(.dateTime.month(.abbreviated).day().year())) }
+        return .init()
+    }
+
+    /// Next week's plan, for its designs and redos.
+    private var nextWeek: Plan? {
+        let start = Week.start(of: Calendar.current.date(byAdding: .day, value: 7, to: .now) ?? .now)
+        return plans.first { Calendar.current.isDate($0.weekStart, inSameDayAs: start) }
+    }
 
     private var subscribed: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("You have \(plan.name)", systemImage: "checkmark.seal.fill").font(.headline)
-            if plan == .coach {
-                Link(destination: Backend.current.web.appending(path: "claude")) {
-                    Text("Connect Claude").font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+        VStack(alignment: .leading, spacing: 16) {
+            Text(plan.name).font(.display(34, weight: .bold)).tracking(-0.4).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 6) {
+                Label {
+                    Text("You have \(plan.name)").font(.headline)
+                } icon: {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Plate.current.mark)
                 }
-                .buttonStyle(.primary)
-                .accessibilityIdentifier("paywall.connect")
-                Text("Connect with the same sign-in as this app, so Claude has your clients.")
-                    .font(.footnote).foregroundStyle(Color.inkMuted)
+                Text(PaywallCopy.status(status)).font(.subheadline).foregroundStyle(Color.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("paywall.status")
             }
-            if pro.inAppStore(plan) {
-                Button("Manage Subscription") { managing = true }.accessibilityIdentifier("paywall.manage")
-            } else if pro.sources[plan] == "stripe" {
-                // Bought on the web (Stripe): managed there.
-                Link("Manage on the Web", destination: Backend.current.web.appending(path: "billing"))
-                    .accessibilityIdentifier("paywall.manage")
-            }
+            .card()
+            if plan == .lifter { lifterNow } else { coachNow }
+            manage
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 30)
     }
 
-    // MARK: Restore and the links
-
-    private var footer: some View {
-        VStack(spacing: 14) {
-            Button("Restore Purchases") { Task { await restore() } }
-                .disabled(working)
-                .accessibilityIdentifier("paywall.restore")
-            HStack(spacing: 20) {
-                Link("Terms of Use", destination: StoreProducts.terms).accessibilityIdentifier("paywall.terms")
-                Link("Privacy Policy", destination: StoreProducts.privacy).accessibilityIdentifier("paywall.privacy")
+    private var lifterNow: some View {
+        let designs = nextWeek?.designs ?? 0
+        let left = PaywallCopy.redosLeft(designs: designs)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Next week").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkMuted).textCase(.uppercase)
+            HStack {
+                Text(designs > 0 ? "Designed" : "Not designed yet").font(.body)
+                Spacer()
+                if designs > 0 { Image(systemName: "checkmark").font(.body.weight(.bold)).foregroundStyle(Color.good) }
             }
+            Divider()
+            HStack {
+                Text("Redos left").font(.body)
+                Spacer()
+                HStack(spacing: 5) {
+                    ForEach(0..<Planner.redesignsPerWeek, id: \.self) { i in
+                        Circle().fill(i < left ? Plate.current.mark : Color.fillStrong).frame(width: 10, height: 10)
+                    }
+                }
+                .accessibilityElement()
+                .accessibilityLabel("\(left) of \(Planner.redesignsPerWeek) left")
+            }
+            .accessibilityIdentifier("paywall.redos")
+            Divider()
+            Link(destination: Backend.current.web.appending(path: "claude")) {
+                HStack {
+                    Image(systemName: "sparkle").foregroundStyle(Plate.current.mark)
+                    Text("Plan from Claude").font(.body).foregroundStyle(Color.ink)
+                    Spacer()
+                    Text("Connect").font(.subheadline).foregroundStyle(Color.inkMuted)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkFaint)
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .accessibilityIdentifier("paywall.connect")
         }
-        .font(.subheadline)
-        .tint(.primary)
-        .frame(maxWidth: .infinity)
+        .card()
+    }
+
+    private var coachNow: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Next step").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkMuted).textCase(.uppercase)
+            Text("Connect Claude with the same sign-in as this app, so Claude has your clients.").font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+            Link(destination: Backend.current.web.appending(path: "claude")) { Text("Connect Claude") }
+                .buttonStyle(.primary)
+                .accessibilityIdentifier("paywall.connect")
+        }
+        .card()
+    }
+
+    @ViewBuilder private var manage: some View {
+        if pro.inAppStore(plan) {
+            Button("Manage Subscription") { managing = true }.buttonStyle(.secondary).accessibilityIdentifier("paywall.manage")
+            Text("Apple's subscription sheet: change plan or cancel.").font(.footnote).foregroundStyle(Color.inkMuted)
+                .frame(maxWidth: .infinity)
+        } else if onWeb {
+            // Bought on the web (Stripe): managed there.
+            Link(destination: Backend.current.web.appending(path: "billing")) { Text("Manage on the Web") }
+                .buttonStyle(.secondary)
+                .accessibilityIdentifier("paywall.manage")
+            Text("Bought on the web, so it is changed or cancelled there.").font(.footnote).foregroundStyle(Color.inkMuted)
+                .frame(maxWidth: .infinity)
+        }
     }
 
     // MARK: Doing
@@ -288,18 +297,60 @@ struct PaywallView: View {
         let found = (try? await Product.products(for: plan.products)) ?? []
         // Yearly first, as on the web.
         products = found.sorted { a, _ in a.id == plan.yearly }
-        if selected.isEmpty { selected = plan.yearly }
+        if selected.isEmpty || !products.contains(where: { $0.id == selected }) { selected = plan.yearly }
         loaded = true
         // The prices first; whether the trial is still there can take the App Store a moment.
         #if DEBUG
         // `-trialEligible YES`: a new Apple Account's paywall, without asking an App Store with no one signed in
-        // (the review screenshot, PaywallScreenshotUITests).
-        if UserDefaults.standard.bool(forKey: "trialEligible") { trialEligible = plan.hasTrial; return }
-        #endif
-        if plan.hasTrial, let subscription = products.first?.subscription {
-            trialEligible = await subscription.isEligibleForIntroOffer
-            pro.trialEligible = trialEligible
+        // (the review screenshot, PaywallScreenshotUITests). `-trialEligible NO`: a lapsed lifter's.
+        if UserDefaults.standard.object(forKey: "trialEligible") != nil {
+            trialEligible = plan.hasTrial && UserDefaults.standard.bool(forKey: "trialEligible")
+            eligibilityKnown = true
+            return
         }
+        #endif
+        guard plan.hasTrial, let subscription = products.first?.subscription else { return }
+        trialEligible = await subscription.isEligibleForIntroOffer
+        pro.trialEligible = trialEligible
+        eligibilityKnown = true
+        if !trialEligible { ended = await Self.lastEnded(plan) }
+    }
+
+    /// Whether the subscription renews, and the reminder that's really scheduled, for the status page.
+    private func loadStatus() async {
+        reminder = plan == .lifter ? await Pro.scheduledReminder() : nil
+        #if DEBUG
+        // `-autoRenews NO`: auto-renew turned off in Settings, for PaywallStatesUITests.
+        if UserDefaults.standard.object(forKey: "autoRenews") != nil {
+            autoRenews = UserDefaults.standard.bool(forKey: "autoRenews")
+            return
+        }
+        #endif
+        autoRenews = await Self.willAutoRenew(entitlement?.productID)
+    }
+
+    /// From the subscription group's verified statuses: the one for this product's latest transaction.
+    private static func willAutoRenew(_ productID: String?) async -> Bool? {
+        guard let productID, let product = try? await Product.products(for: [productID]).first,
+              let statuses = try? await product.subscription?.status else { return nil }
+        for status in statuses {
+            guard case .verified(let transaction) = status.transaction, transaction.productID == productID,
+                  case .verified(let renewal) = status.renewalInfo else { continue }
+            return renewal.willAutoRenew
+        }
+        return nil
+    }
+
+    /// When this Apple Account's last subscription to the plan ended, if it has.
+    private static func lastEnded(_ plan: StoreProducts.Plan) async -> Date? {
+        var latest: Date?
+        for id in plan.products {
+            if case .verified(let transaction)? = await StoreKit.Transaction.latest(for: id),
+               let expires = transaction.expirationDate, expires < .now, expires > (latest ?? .distantPast) {
+                latest = expires
+            }
+        }
+        return latest
     }
 
     private func buy(_ product: Product) async {
@@ -329,30 +380,20 @@ struct PaywallView: View {
         }
     }
 
-    private func row(_ benefit: (symbol: String, title: String, detail: String)) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Image(systemName: benefit.symbol).font(.body.weight(.semibold)).frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(benefit.title).font(.body.weight(.semibold))
-                Text(benefit.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
     // MARK: Words
 
     /// What the plan adds, as the web's Billing says it (web/src/billing.ts).
     nonisolated static func benefits(_ plan: StoreProducts.Plan) -> [(symbol: String, title: String, detail: String)] {
         switch plan {
         case .lifter:
-            [("figure.strengthtraining.traditional", "A week designed around how last week went",
-              "Each week's sessions, sets and weights, planned by AI from what you logged the week before."),
+            [("sparkles", "Plan or redo a week with AI",
+              "Each week's sessions, sets and weights, planned from what you logged the week before. Not right? Redo it, up to \(1 + Planner.redesignsPerWeek) designs a week."),
              ("bubble.left.and.text.bubble.right", "Plan from Claude",
               "Connect Claude to plan and change your training and review your week.")]
         case .coach:
-            [("person.3", "Your whole roster in Claude",
+            [("person.2", "Your whole roster in Claude",
               "Claude can program and review every client's training through the Barbrabell connector."),
-             ("calendar", "Weeks you check first",
+             ("checkmark", "Weeks you check first",
               "Ask Claude for a client's next week; nothing changes until you agree to it.")]
         }
     }
@@ -431,8 +472,8 @@ struct PaywallView: View {
 
     /// What happens on each day of the free trial.
     nonisolated static func timeline(trialDays: Int, plan: String = "Lifter Pro", price: String = "the plan's price") -> [(day: String, what: String)] {
-        [("Today", "Your weeks start being designed for you."),
+        [("Today", "Your next week is designed around how this one went."),
          ("Day \(trialDays - 2)", "A reminder that the trial is ending."),
-         ("Day \(trialDays)", "\(plan) begins at \(price). Cancel any time before, in Settings.")]
+         ("Day \(trialDays)", "\(plan) begins at \(price). Cancel at least 24 hours before, in Settings.")]
     }
 }
