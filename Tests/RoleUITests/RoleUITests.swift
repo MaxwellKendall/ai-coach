@@ -319,6 +319,9 @@ final class RoleUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
         start.tap()
 
+        // TKL-1175: the three promise cards, each played once when shown, then Build my plan.
+        promises(app, shots: true)
+
         // 1. Goal.
         tapID(app, "start.lift.back-squat")
         tapID(app, "start.lift.bench-press")
@@ -328,10 +331,13 @@ final class RoleUITests: XCTestCase {
         // 2. Your numbers: a squat set, the bench never done, body weight and age.
         tapID(app, "start.bench-press.never")
         XCTAssertTrue(app.buttons["start.bench-press.never"].isSelected, "Never done it didn't stick")
-        type(app, "start.back-squat.weight", "225")
-        type(app, "start.back-squat.reps", "5")
-        type(app, "start.bodyWeight", "185")
-        type(app, "start.age", "34")
+        // The steppers start from 185 × 5, 180 lb and 34: squat 225 × 5, 185 lb.
+        step(app, "start.back-squat.weight.plus", 8)
+        XCTAssertEqual(app.staticTexts["start.back-squat.weight"].label, "225")
+        step(app, "start.bodyWeight.plus", 1)
+        XCTAssertEqual(app.staticTexts["start.bodyWeight"].label, "185")
+        XCTAssertEqual(app.staticTexts["start.age"].label, "34")
+        XCTAssertTrue(app.staticTexts["start.back-squat.estimate"].label.hasSuffix(" lb max"))
         shot(app, "v3-numbers")
         next(app)
         // 3. Your week: Mon, Wed, Fri are picked; 60 min.
@@ -343,6 +349,7 @@ final class RoleUITests: XCTestCase {
         // 4. Gym and body.
         tapID(app, "start.gym.full")
         tapID(app, "start.hurt.knees")
+        XCTAssertTrue(app.staticTexts["We’ll train around your knee."].exists, "No knee hint")
         shot(app, "v3-gym")
         next(app)
 
@@ -365,8 +372,13 @@ final class RoleUITests: XCTestCase {
 
         // Buying (AICoach.storekit) opens Today with Lifter Pro.
         app.buttons["paywall.buy"].tap()
-        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["paywall.buy"])
-        wait(for: [gone], timeout: 30)
+        // TKL-1175: Week 1 is ready, then into the app.
+        let ready = app.buttons["start.done"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 30), "No done screen after buying")
+        XCTAssertTrue(app.staticTexts["Your trial has started."].exists, "The done screen's headline")
+        XCTAssertTrue(app.staticTexts["Week 1 is ready. Next week adapts to how it goes."].exists, "The done screen's line")
+        shot(app, "v3-done")
+        ready.tap()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15) && app.tabBars.firstMatch.isHittable, "Buying didn't open the app")
         XCTAssertTrue(app.buttons["Check off as done"].firstMatch.waitForExistence(timeout: 15) || app.staticTexts["Today"].exists)
         shot(app, "v3-today")
@@ -375,6 +387,33 @@ final class RoleUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "You has no Lifter Pro row")
         row.tap()
         XCTAssertTrue(app.staticTexts["You have Lifter Pro"].waitForExistence(timeout: 10), "No Lifter Pro after buying")
+    }
+
+    /// TKL-1175: with Reduce Motion each promise card and the paywall's goal card are at their end state as they show,
+    /// with nothing animated (`-startReduceMotion YES` stands in for the setting, which a UI test can't turn on).
+    @MainActor
+    func testFirstLaunchV3ReduceMotionShowsEndStates() throws {
+        let session = try storeKit()
+        defer { _ = session }
+        let app = launch("new", ["-trialEligible", "YES", "-monetization", "hard", "-startReduceMotion", "YES"])
+        let start = app.buttons["welcome.own"]
+        XCTAssertTrue(start.waitForExistence(timeout: 30), "Welcome has no Start My Transformation")
+        Thread.sleep(forTimeInterval: 2)
+        start.tap()
+        for index in 0..<3 {
+            let card = app.descendants(matching: .any)["promise.card.\(index)"]
+            XCTAssertTrue(card.waitForExistence(timeout: 5), "No promise card \(index)")
+            XCTAssertEqual(card.value as? String, "end, still", "Promise card \(index) animated with Reduce Motion")
+            app.buttons["start.continue"].tap()
+        }
+        tapID(app, "start.lift.deadlift")
+        next(app)
+        next(app)
+        next(app)
+        next(app)
+        let goal = app.descendants(matching: .any)["paywall.goal"]
+        XCTAssertTrue(goal.waitForExistence(timeout: 10), "No goal card")
+        XCTAssertEqual(goal.value as? String, "end, still", "The paywall's goal card animated with Reduce Motion")
     }
 
     /// TKL-1174: hard mode leaves the App Review demo path alone: the demo account, coached by the demo coach, enters.
@@ -386,6 +425,42 @@ final class RoleUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// TKL-1175: the three promise cards: each ends where the prototype does, Next, then Build my plan on the last.
+    @MainActor
+    private func promises(_ app: XCUIApplication, shots: Bool = false) {
+        let next = app.buttons["start.continue"]
+        XCTAssertTrue(app.staticTexts["Your number, by a date."].waitForExistence(timeout: 5), "No first promise")
+        XCTAssertTrue(app.buttons["start.skip"].exists && app.buttons["start.skip"].label == "Skip to my plan")
+        XCTAssertTrue(app.buttons["start.coach"].exists, "No Have a coach? on the promises")
+        let number = app.descendants(matching: .any)["promise.card.0"]
+        XCTAssertTrue(waitFor(number, value: "end", timeout: 5), "The number didn't count up")
+        XCTAssertTrue(number.label.contains("from 185 to 225 lb by "), number.label)
+        if shots { shot(app, "v3-promise-1") }
+        XCTAssertEqual(next.label, "Next")
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Today’s workout, already written."].waitForExistence(timeout: 5), "No second promise")
+        let workout = app.descendants(matching: .any)["promise.card.1"]
+        XCTAssertTrue(waitFor(workout, value: "end", timeout: 5), "The workout card didn't tick off its sets")
+        if shots { shot(app, "v3-promise-2") }
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Your plan adapts to how you actually lift."].waitForExistence(timeout: 5), "No third promise")
+        let weeks = app.descendants(matching: .any)["promise.card.2"]
+        XCTAssertTrue(waitFor(weeks, value: "end", timeout: 5), "Next week didn't fill in")
+        XCTAssertTrue(weeks.label.contains("Bench: 5×5 at 155, missed 2 reps, next week 155, held"), weeks.label)
+        if shots { shot(app, "v3-promise-3") }
+        XCTAssertEqual(next.label, "Build my plan")
+        XCTAssertFalse(app.buttons["start.skip"].exists && app.buttons["start.skip"].isHittable, "Skip shows on the last promise")
+        next.tap()
+    }
+
+    @MainActor
+    private func step(_ app: XCUIApplication, _ id: String, _ times: Int) {
+        let button = app.buttons[id]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "No \(id)")
+        for _ in 0..<3 where !button.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        for _ in 0..<times { button.tap() }
+    }
 
     @MainActor
     private func next(_ app: XCUIApplication) {

@@ -63,14 +63,49 @@ struct StartAnswers: Codable, Equatable, Sendable {
             self.never = never
         }
 
-        var hasSet: Bool { !never && (weight ?? 0) > 0 && (reps ?? 0) > 0 }
+        /// TKL-1175: a pull-up's set is its reps alone; every other lift needs a weight too.
+        var hasSet: Bool { !never && (reps ?? 0) > 0 && (StartAnswers.isReps(slug) || (weight ?? 0) > 0) }
         var isAnswered: Bool { never || hasSet }
 
-        /// The recent set's estimated max, nil without one.
+        /// The recent set's estimated max, nil without one (and for pull-ups, counted in reps).
         var estimatedMax: Double? {
-            guard hasSet, let weight, let reps else { return nil }
+            guard hasSet, !StartAnswers.isReps(slug), let weight, let reps else { return nil }
             return ProgramPlan.estimatedMax(load: weight, reps: reps)
         }
+
+        /// TKL-1175 (the prototype's steppers): where a goal lift's set starts when it's picked.
+        static func starting(_ slug: String) -> Lift {
+            switch slug {
+            case "back-squat": Lift(slug: slug, weight: 185, reps: 5)
+            case "bench-press": Lift(slug: slug, weight: 155, reps: 5)
+            case "deadlift": Lift(slug: slug, weight: 225, reps: 5)
+            case "standing-military-press": Lift(slug: slug, weight: 95, reps: 5)
+            case "pull-up": Lift(slug: slug, reps: 6)
+            default: Lift(slug: slug, weight: 45, reps: 5)
+            }
+        }
+
+        /// The live line under the steppers: "≈ 180 lb max", "≈ 6 strict reps", or week 1 finding the start.
+        var estimate: String? {
+            if never { return "Week 1 finds your start." }
+            if StartAnswers.isReps(slug) { return (reps ?? 0) > 0 ? "≈ \(Int(reps ?? 0)) strict reps" : nil }
+            return estimatedMax.map { "≈ \(Int(TrainingGenerator.roundTo5($0))) lb max" }
+        }
+    }
+
+    /// TKL-1175: what the week screen says under the days.
+    static func dayHint(_ count: Int) -> String {
+        switch count {
+        case 0: "Pick at least two days."
+        case 1: "Two or more moves you faster."
+        default: "\(count) days: \(count >= 5 ? "two of them lighter" : count == 4 ? "upper and lower" : "full body")."
+        }
+    }
+
+    /// TKL-1175: "We’ll train around your knee.", the areas in the screen's order; nil for nothing.
+    var hurtHint: String? {
+        let names = Self.areas.filter { hurts.contains($0.key) }.map { $0.name.lowercased() }
+        return names.isEmpty ? nil : "We’ll train around your \(names.joined(separator: " and "))."
     }
 
     /// The goal screen's lifts, in this order.
@@ -108,7 +143,7 @@ struct StartAnswers: Codable, Equatable, Sendable {
         if let index = lifts.firstIndex(where: { $0.slug == slug }) {
             lifts.remove(at: index)
         } else if lifts.count < Self.maxLifts {
-            lifts.append(Lift(slug: slug))
+            lifts.append(Lift.starting(slug))
         }
     }
 
@@ -117,7 +152,7 @@ struct StartAnswers: Codable, Equatable, Sendable {
     var hasWeek: Bool { !days.isEmpty }
 
     /// Pull-ups are counted in reps, not a max.
-    private static func isReps(_ slug: String) -> Bool { slug == "pull-up" }
+    static func isReps(_ slug: String) -> Bool { slug == "pull-up" }
 
     // MARK: The program
 
@@ -161,7 +196,12 @@ struct StartAnswers: Codable, Equatable, Sendable {
         var date: Date
 
         func sentence(calendar: Calendar = .current) -> String {
-            "A plan that adapts until you hit \(lift) \(Int(target.rounded())) lb by \(dateText(calendar: calendar)), for under $1 a week."
+            "A plan that adapts until you hit \(phrase(calendar: calendar)), for under $1 a week."
+        }
+
+        /// "Back Squat 250 lb by Mar 1", the part of the sentence in the plate colour (TKL-1175).
+        func phrase(calendar: Calendar = .current) -> String {
+            "\(lift) \(Int(target.rounded())) lb by \(dateText(calendar: calendar))"
         }
 
         func dateText(calendar: Calendar = .current) -> String {

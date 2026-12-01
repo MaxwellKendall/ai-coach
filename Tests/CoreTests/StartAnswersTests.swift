@@ -124,6 +124,8 @@ struct StartAnswersTests {
         #expect(!answers.hasGoal)
         answers.toggle("deadlift")
         #expect(answers.hasGoal)
+        // TKL-1175: a picked lift starts with a set on its steppers; without one it isn't answered.
+        answers.lifts[0] = StartAnswers.Lift(slug: "deadlift")
         #expect(!answers.hasNumbers)
         answers.bodyWeight = 180
         #expect(!answers.hasNumbers, "the deadlift needs a set or Never done it")
@@ -133,5 +135,51 @@ struct StartAnswersTests {
         #expect(answers.hasNumbers)
         answers.days = []
         #expect(!answers.hasWeek)
+    }
+
+    // MARK: TKL-1175: the prototype's copy and steppers
+
+    @Test func pullUpsAreAnsweredInRepsAlone() {
+        var answers = StartAnswers()
+        answers.toggle("pull-up")
+        answers.lifts[0].reps = 6
+        #expect(answers.lifts[0].hasSet)
+        #expect(answers.lifts[0].estimatedMax == nil)
+        #expect(answers.lifts[0].estimate == "≈ 6 strict reps")
+        #expect(answers.starts.first?.exercise == "pull-up")
+    }
+
+    @Test func steppersStartFromThePrototypesSets() {
+        #expect(StartAnswers.Lift.starting("back-squat") == StartAnswers.Lift(slug: "back-squat", weight: 185, reps: 5))
+        #expect(StartAnswers.Lift.starting("bench-press") == StartAnswers.Lift(slug: "bench-press", weight: 155, reps: 5))
+        #expect(StartAnswers.Lift.starting("deadlift") == StartAnswers.Lift(slug: "deadlift", weight: 225, reps: 5))
+        #expect(StartAnswers.Lift.starting("standing-military-press") == StartAnswers.Lift(slug: "standing-military-press", weight: 95, reps: 5))
+        #expect(StartAnswers.Lift.starting("pull-up") == StartAnswers.Lift(slug: "pull-up", reps: 6))
+        var answers = StartAnswers()
+        answers.toggle("deadlift")
+        #expect(answers.lifts[0] == StartAnswers.Lift.starting("deadlift"))
+    }
+
+    @Test func estimatesReadAsThePrototype() {
+        let squat = StartAnswers.Lift(slug: "back-squat", weight: 155, reps: 5)
+        #expect(squat.estimate == "≈ \(Int(TrainingGenerator.roundTo5(squat.estimatedMax!))) lb max")
+        #expect(StartAnswers.Lift(slug: "deadlift", never: true).estimate == "Week 1 finds your start.")
+    }
+
+    @Test func dayHints() {
+        #expect(StartAnswers.dayHint(0) == "Pick at least two days.")
+        #expect(StartAnswers.dayHint(1) == "Two or more moves you faster.")
+        #expect(StartAnswers.dayHint(3) == "3 days: full body.")
+        #expect(StartAnswers.dayHint(4) == "4 days: upper and lower.")
+        #expect(StartAnswers.dayHint(5) == "5 days: two of them lighter.")
+    }
+
+    @Test func hurtHintNamesTheAreas() {
+        var answers = StartAnswers()
+        #expect(answers.hurtHint == nil)
+        answers.hurts = ["knees"]
+        #expect(answers.hurtHint == "We’ll train around your knee.")
+        answers.hurts = ["knees", "shoulders"]
+        #expect(answers.hurtHint == "We’ll train around your shoulder and knee.")
     }
 }
