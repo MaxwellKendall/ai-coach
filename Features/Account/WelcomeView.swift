@@ -55,7 +55,8 @@ struct WelcomeView: View {
                 IntakeView(onDone: onDone)
             } else if picking {
                 // FIT-454: Start My Transformation goes forward into the quiz, as a push would.
-                StartFlow(onDone: onDone).motionTransition(.push(from: .trailing))
+                StartFlow(onDone: onDone, onCoach: { withAnimation(.settle) { picking = false; door = .athlete } })
+                    .motionTransition(.push(from: .trailing))
             } else {
                 welcome.motionTransition(.push(from: .trailing))
             }
