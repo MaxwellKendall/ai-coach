@@ -77,7 +77,7 @@ struct StartFlow: View {
                 return profile
             }()
             try answers.save(to: profile, in: context)
-            UserDefaults.standard.set(try? JSONEncoder().encode(answers), forKey: Self.answersKey)
+            UserDefaults.standard.set(try? JSONEncoder().encode(answers.goalLine()), forKey: Self.goalKey)
             UserDefaults.standard.set(Monetization.current == .hard, forKey: Self.needsProKey)
             step = .paywall
         } catch {
@@ -89,12 +89,12 @@ struct StartFlow: View {
 
     /// Set once the plan's made in hard mode: until Lifter Pro (or a coach), RootView keeps the paywall over the app.
     static let needsProKey = "start.needsPro"
-    /// The answers, so the paywall shown again after a relaunch has their goal.
-    static let answersKey = "start.answers"
+    /// Their goal line as the paywall showed it, so the paywall shown again after a relaunch has the same goal and date.
+    static let goalKey = "start.goal"
 
-    /// The saved answers' goal line, for RootView's paywall after a relaunch.
+    /// The saved goal line, for RootView's paywall after a relaunch.
     static func savedGoal() -> StartAnswers.GoalLine? {
-        UserDefaults.standard.data(forKey: answersKey).flatMap { try? JSONDecoder().decode(StartAnswers.self, from: $0) }?.goalLine()
+        UserDefaults.standard.data(forKey: goalKey).flatMap { try? JSONDecoder().decode(StartAnswers.GoalLine.self, from: $0) }
     }
 }
 
