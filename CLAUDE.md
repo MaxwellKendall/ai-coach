@@ -34,15 +34,13 @@ Every `xcodebuild` on this machine goes through the machine-wide Xcode build loc
 | infra + MCP + Lambdas | `cd infra && npx tsc --noEmit -p . && npx vitest run` | ~45 s |
 | dashboard | `npm --prefix web test` (vitest); type check + build: `npm --prefix web run build` | ~1 s each |
 | demo-clip scripts | `python3 -m unittest discover -s scripts/tests` | <1 s |
-| spoken-edit eval | `scripts/eval.sh [runs=3] [filter]` → `Tests/Evals/results.md` | ~4 min at 1 run |
-| spoken-log eval | `scripts/log-eval.sh [runs=3] [filter]` → `Tests/Evals/log-results.md` | ~1.5 min at 1 run |
 | program eval | `scripts/program-eval.sh [model=on-device] [weeks=12] [filter]` → `Tests/Evals/program-results-<model>.md` | ~4.5 min with weeks=0; longer with probes |
 | week eval | `scripts/week-eval.sh [designer=claude-haiku-5-5] [judge=gpt-6-astra]` → `Tests/Evals/week-results-<designer>.md` | ~3 min, ~$0.16 of API credit |
 
 The iOS unit suite doesn't hang (TKL-1155). In a new worktree, or with other builds running, the first `test` spends 9+ min compiling, so a 10-minute command timeout kills it a minute into the tests, and the log ends on whichever test happened to be running. Inside a 600 s limit, split it: `xcode-run … build-for-testing`, then `xcode-run … test-without-building` (~4 min). There's no `timeout` on this Mac; wrap with `perl -e 'alarm 590; exec @ARGV' …` if you need one.
 
 Evals run the `AICoachEvals` scheme (all eval scripts, `device-install`, `demo-video`, `paywall-shots`, and `release` take the machine-wide lock automatically). On-device runs need Apple Intelligence on the host Mac; cloud models read keys from `.env`.
-For program/week evals only: `EVAL_RUN=<label>` keeps a repeat run beside the others; `EVAL_SIMULATOR=<name>` runs on another simulator. The spoken-edit/log evals always overwrite their file on iPhone 17 Pro.
+`EVAL_RUN=<label>` keeps a repeat run beside the others; `EVAL_SIMULATOR=<name>` runs on another simulator. Only these two evals remain (TKL-1171): the spoken-edit, spoken-log and voice-onboarding prompts are guarded instead by `CoreTests` (`WorkoutAgentPromptTests`, `VoicePromptTests`), which check each fits the on-device 4,096-token context with the full catalog.
 
 ## Run
 - App: `xcodegen generate && open AICoach.xcodeproj`, run `AICoach` on iPhone 17 Pro (Debug uses `amplify_outputs.dev.json` and `AICoach.storekit`).
@@ -104,7 +102,7 @@ Through a pull request to `origin/main`, squash-merged (the history is `TKL-N: �
 ## Verify checks
 A change lands only with all of these green: the iOS unit tests (`AICoach` scheme), `infra` tsc + vitest, `web` vitest + `npm --prefix web run build`, and `npm run test:release` (~8 s, from the repo root).
 `npm run test:release` includes `screens.test.mjs`, which fails when a UI change renamed or added a screen: run `node scripts/screen-inventory.mjs` (`npm run screens`) and commit the regenerated `appstore/review/screens.json` with the change (TKL-1002; stale inventories otherwise block `npm run release`).
-A UI change also gets a simulator screenshot. A change to model prompts or `ProgramDesigner` also gets the matching eval run and its results file.
+A UI change also gets a simulator screenshot. A change to the program designer (`ProgramDesigner` or its prompts) gets a program eval run, and a change to the week design prompts a week eval run, each with its results file; the voice prompts (spoken edit, spoken log, voice onboarding) have no eval, only the `CoreTests` context checks.
 
 ## Secrets used (names only)
 - Repo `.env` (gitignored): `ANTHROPIC_API_KEY`, `OPEN_AI_API_KEY` (or `OPENAI_API_KEY`), `GEMINI_API_KEY` for evals; `STRIPE_SECRET_KEY`, `STRIPE_WH_SEC`, `STRIPE_GIFTS_SECRET_KEY`, `STRIPE_WH_SEC_GIFTS`.
@@ -116,7 +114,7 @@ A UI change also gets a simulator screenshot. A change to model prompts or `Prog
 ## Gotchas
 - Never hand-edit `AICoach.xcodeproj`; change `project.yml` and run `xcodegen generate`.
 - Evals are not in the `AICoach` scheme and overwrite tracked `Tests/Evals/*.md`; cloud-model evals spend API credit.
-- Foundation Models in the simulator works only if the host Mac has Apple Intelligence; otherwise the app hides voice entry and on-device evals fail.
+- Foundation Models in the simulator works only if the host Mac has Apple Intelligence; otherwise the app hides voice entry and on-device program evals fail.
 - Use the AWS CLI with `--profile aicoach-dev` (or `AWS_PROFILE=aicoach-dev`) for all AWS work here, not the aws-mcp server: aws-mcp is signed in to a different account (304945936761) and reports `AICoach-prod` as missing.
 - Dev and prod share one AWS account; prod's table and user pool are `RETAIN` with deletion protection. Budget alerts cover the whole account.
 - `cdk deploy` without a fresh `web` build ships a stale dashboard.
