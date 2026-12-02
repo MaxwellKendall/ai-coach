@@ -56,7 +56,9 @@ enum DebugRole {
         case "client":
             // A session Sam wrote for today, as the server would sync it (FIT-202).
             let at = Calendar.current.startOfDay(for: now).timeIntervalSince1970 + 18 * 3600
-            let lifts: [(String, Double)] = workoutMotionFixture ? [("back-squat", 185)] : [("back-squat", 185), ("bench-press", 135)]
+            // TKL-1207: `-sessionLift <slug>` adds that lift at 45 lb after the two, for one exercise's demo.
+            var lifts: [(String, Double)] = workoutMotionFixture ? [("back-squat", 185)] : [("back-squat", 185), ("bench-press", 135)]
+            if let extra = UserDefaults.standard.string(forKey: "sessionLift") { lifts.append((extra, 45)) }
             if workoutMotionFixture {
                 let profile = Profile(age: 34, weightLb: 180)
                 profile.programStart = Calendar.current.startOfDay(for: now)

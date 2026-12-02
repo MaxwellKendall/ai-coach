@@ -1,0 +1,12 @@
+{
+  "about": "TKL-1207: Higgsfield clips made one at a time after batch 1, keyed by the app's catalog slug. Same rules as higgsfield-batch-1.json: sources are download-once only, never hotlinked; scripts/higgsfield-demos.py downloads, encodes and uploads them.",
+  "demos": [
+    {
+      "slug": "dumbbell-bench-press",
+      "name": "Dumbbell Bench Press",
+      "id": "b97913fc-aa6a-4c45-baf8-be3c5da136b7",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261202_212006_b97913fc-aa6a-4c45-baf8-be3c5da136b7.mp4",
+      "style": "TKL-1207, seedance_2_5 720p from still 76239a09 (gpt_image_2_6), pulsing glow"
+    }
+  ]
+}

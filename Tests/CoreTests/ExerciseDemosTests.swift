@@ -11,9 +11,15 @@ struct ExerciseDemosTests {
         var demos: [Demo]
     }
 
-    private let batch = try! JSONDecoder().decode(Batch.self, from: Data(contentsOf: URL(filePath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "scripts/demos/higgsfield-batch-1.json")))
+    private static func load(_ name: String) -> Batch {
+        try! JSONDecoder().decode(Batch.self, from: Data(contentsOf: URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "scripts/demos/\(name).json")))
+    }
+
+    private let batch = Self.load("higgsfield-batch-1")
+    /// TKL-1207: single clips made after batch 1, one exercise at a time.
+    private let later = Self.load("higgsfield-later")
 
     /// All 28 chosen takes, each on a different catalog exercise, by the app's slug.
     @Test func batchIsKeyedByCatalogSlugs() {
@@ -27,9 +33,22 @@ struct ExerciseDemosTests {
     }
 
     /// TKL-790: Maxwell approved all 28 clips of batch 1 (TKL-792), so the app lists exactly those, each on the site.
+    /// TKL-1207: plus each later clip, approved one at a time.
     @Test func listsTheApprovedBatch() {
-        #expect(ExerciseDemos.bundled == Set(batch.demos.map(\.slug)))
+        #expect(ExerciseDemos.bundled == Set((batch.demos + later.demos).map(\.slug)))
         #expect(ExerciseDemos.url("back-squat")?.absoluteString.hasSuffix("/exercises/demos/back-squat.mp4") == true)
+    }
+
+    /// TKL-1207: Dumbbell Bench Press (on the seeded plan's session list) has its own clip, on our site.
+    @Test func dumbbellBenchPressHasADemo() {
+        let exercises = Set(catalog.filter { $0.kind == .exercise }.map(\.slug))
+        #expect(exercises.contains("dumbbell-bench-press"))
+        #expect(ExerciseDemos.bundled.contains("dumbbell-bench-press"))
+        #expect(ExerciseDemos.url("dumbbell-bench-press")?.absoluteString.hasSuffix("/exercises/demos/dumbbell-bench-press.mp4") == true)
+        for demo in later.demos {
+            #expect(exercises.contains(demo.slug), "\(demo.slug)")
+            #expect(demo.source.lastPathComponent.contains(demo.id), "\(demo.slug)")
+        }
     }
 
     /// The app only ever plays from our site: never the Higgsfield CDN it was downloaded from.
@@ -39,7 +58,7 @@ struct ExerciseDemosTests {
             #expect(ExerciseDemos.url(slug)?.host() == site, "\(slug)")
             #expect(ExerciseDemos.poster(slug)?.host() == site, "\(slug)")
         }
-        let sources = Set(batch.demos.compactMap { $0.source.host() })
+        let sources = Set((batch.demos + later.demos).compactMap { $0.source.host() })
         #expect(!sources.contains(site ?? ""))
     }
 
