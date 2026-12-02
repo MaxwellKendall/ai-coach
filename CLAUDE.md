@@ -30,7 +30,7 @@ Every `xcodebuild` on this machine goes through the machine-wide Xcode build loc
 
 | Suite | Command (from repo root) | Runtime |
 |---|---|---|
-| iOS unit | `xcodegen generate && xcode-run -scheme AICoach -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test` | ~4.5 min cold (tests 43 s) |
+| iOS unit | `xcodegen generate && xcode-run -scheme AICoach -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test` | 5–6 min warm (710 tests in 69 s, ~2 min to launch them); a new worktree's first build alone can take 9+ min, see below |
 | infra + MCP + Lambdas | `cd infra && npx tsc --noEmit -p . && npx vitest run` | ~45 s |
 | dashboard | `npm --prefix web test` (vitest); type check + build: `npm --prefix web run build` | ~1 s each |
 | demo-clip scripts | `python3 -m unittest discover -s scripts/tests` | <1 s |
@@ -38,6 +38,8 @@ Every `xcodebuild` on this machine goes through the machine-wide Xcode build loc
 | spoken-log eval | `scripts/log-eval.sh [runs=3] [filter]` → `Tests/Evals/log-results.md` | ~1.5 min at 1 run |
 | program eval | `scripts/program-eval.sh [model=on-device] [weeks=12] [filter]` → `Tests/Evals/program-results-<model>.md` | ~4.5 min with weeks=0; longer with probes |
 | week eval | `scripts/week-eval.sh [designer=claude-haiku-5-5] [judge=gpt-6-astra]` → `Tests/Evals/week-results-<designer>.md` | ~3 min, ~$0.16 of API credit |
+
+The iOS unit suite doesn't hang (TKL-1155). In a new worktree, or with other builds running, the first `test` spends 9+ min compiling, so a 10-minute command timeout kills it a minute into the tests, and the log ends on whichever test happened to be running. Inside a 600 s limit, split it: `xcode-run … build-for-testing`, then `xcode-run … test-without-building` (~4 min). There's no `timeout` on this Mac; wrap with `perl -e 'alarm 590; exec @ARGV' …` if you need one.
 
 Evals run the `AICoachEvals` scheme (all eval scripts, `device-install`, `demo-video`, `paywall-shots`, and `release` take the machine-wide lock automatically). On-device runs need Apple Intelligence on the host Mac; cloud models read keys from `.env`.
 For program/week evals only: `EVAL_RUN=<label>` keeps a repeat run beside the others; `EVAL_SIMULATOR=<name>` runs on another simulator. The spoken-edit/log evals always overwrite their file on iPhone 17 Pro.
