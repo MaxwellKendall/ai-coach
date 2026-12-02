@@ -23,9 +23,9 @@ test("scripts/asc.mjs and scripts/subscriptions.mjs are the shared package", () 
   }
 });
 
-test("npm run subscriptions runs the shared command for barbrabell's bundle id", () => {
+test("npm run subscriptions runs the shared command for barbrabell's bundle id through the release lock", () => {
   const pkg = JSON.parse(readFileSync(`${root}package.json`, "utf8"));
-  assert.equal(pkg.scripts.subscriptions, "node scripts/subscriptions-cli.mjs");
+  assert.equal(pkg.scripts.subscriptions, "python3 scripts/release-lock.py --script scripts/subscriptions-cli.mjs");
   const cli = readFileSync(`${root}scripts/subscriptions-cli.mjs`, "utf8");
   const { bundleId } = JSON.parse(readFileSync(`${root}appstore/review.json`, "utf8"));
   assert.match(cli, /runSubscriptions\(/);
