@@ -8,7 +8,7 @@ import { addDays, logOf, nameOf, planOf, WARMUP, type Goal, type PlanRow, type P
 /** "Back squat", "Pull-ups": GoalOption.liftName. */
 const liftName = (o: GoalOption) => o.name.replace(" max", "").replace(" in a row", "");
 /** WinWords.shortName. */
-const SHORT: Record<string, string> = { squat: "squat", bench: "bench", deadlift: "deadlift", pullups: "pull-up", pushups: "push-up" };
+const SHORT: Record<string, string> = { squat: "squat", bench: "bench", deadlift: "deadlift", press: "press", pullups: "pull-up", pushups: "push-up" };
 const round1 = (x: number) => Math.round(x * 10) / 10;
 
 /** SharedWin.payload. Without weights, a best goes as percent of the last best and a milestone as percent of the goal. */
@@ -83,7 +83,7 @@ function goalLines(goals: Goal[], tz: string) {
     const o = GOAL_OPTIONS.find((x) => x.metric === g.metric);
     if (!o) return [];
     const n = Math.round(g.target);
-    const title = { weight: `Get to ${n} lb`, squat: `Squat ${n}`, bench: `Bench ${n}`, deadlift: `Deadlift ${n}`, pullups: `${n} pull-ups`, pushups: `${n} push-ups` }[o.id];
+    const title = { weight: `Get to ${n} lb`, squat: `Squat ${n}`, bench: `Bench ${n}`, deadlift: `Deadlift ${n}`, press: `Press ${n}`, pullups: `${n} pull-ups`, pushups: `${n} push-ups` }[o.id];
     const by = g.deadline ? ` by ${new Date(g.deadline * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: tz })}` : "";
     return [`${title}${by}`];
   });

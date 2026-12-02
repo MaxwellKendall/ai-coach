@@ -164,6 +164,7 @@ export const GOAL_OPTIONS = [
   { id: "squat", metric: "back-squat.1rm_lb", name: "Back squat max", short: "Squat", measure: "load" },
   { id: "bench", metric: "bench-press.1rm_lb", name: "Bench press max", short: "Bench", measure: "load" },
   { id: "deadlift", metric: "deadlift.1rm_lb", name: "Deadlift max", short: "Deadlift", measure: "load" },
+  { id: "press", metric: "standing-military-press.1rm_lb", name: "Overhead press max", short: "Press", measure: "load" }, // TKL-1204
   { id: "pullups", metric: "pull-up.reps", name: "Pull-ups in a row", short: "Pull-ups", measure: "reps" },
   { id: "weight", metric: "weight_lb", name: "Body weight", short: "Weight", measure: "body" },
   { id: "pushups", metric: "push-up.reps", name: "Push-ups in a row", short: "Push-ups", measure: "reps" },
