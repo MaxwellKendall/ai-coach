@@ -1,5 +1,6 @@
 #!/bin/zsh
-# FIT-426: a Pro lifter's week designed by a model against the code week, on six scenarios, scored by code and a judge.
+# FIT-426: a Pro lifter's week designed by a model against the code week, on six scenarios plus three redos asked to change
+# something (TKL-1170), scored by code and a judge.
 # usage: scripts/week-eval.sh [designer, default claude-haiku-5-5] [judge, default gpt-6-astra]
 #   The judge is another lab's model than the designer's, so Claude doesn't grade Claude (author, 2026-11-11).
 #   EVAL_RUN=<label>: a repeat run, kept beside the others (week-results-<designer>-run-<label>.md).

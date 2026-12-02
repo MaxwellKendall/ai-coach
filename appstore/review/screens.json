@@ -1054,6 +1054,24 @@
       ]
     },
     {
+      "id": "RedoAskSheet",
+      "title": "Redo Ask",
+      "kind": "sheet",
+      "file": "Features/Plan/WeekRedo.swift",
+      "roles": [
+        "solo",
+        "client"
+      ],
+      "from": [
+        "ProgramScreen"
+      ],
+      "path": [
+        "RootView",
+        "tab.Program",
+        "RedoAskSheet"
+      ]
+    },
+    {
       "id": "RegenerateSheet",
       "title": "Regenerate",
       "kind": "sheet",

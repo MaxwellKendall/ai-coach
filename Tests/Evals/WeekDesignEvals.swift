@@ -27,7 +27,24 @@ struct WeekDesignEvals {
         case pain = "A pain note: knee sore at the bottom of squats"
         case travel = "Travel: a hotel week, dumbbells only"
         case pr = "A PR week: bench and squat easy, two reps over"
+        // TKL-1170: a redo asked to change something, on the real history.
+        case shorter = "Redo asked: shorter sessions"
+        case knee = "Redo asked: my knee hurts"
+        case dumbbells = "Redo asked: dumbbells only this week"
+
+        /// What the redo was asked, for the steered scenarios.
+        var steering: String? {
+            switch self {
+            case .shorter: "Shorter sessions"
+            case .knee: "My knee hurts"
+            case .dumbbells: "Dumbbells only this week"
+            default: nil
+            }
+        }
     }
+
+    /// TKL-1170: the equipment a "dumbbells only" week may use (none is bodyweight).
+    static let dumbbellsOnly: Set<String> = ["dumbbells", "bench"]
 
     struct Scenario: Sendable {
         var twist: Twist
@@ -95,8 +112,10 @@ struct WeekDesignEvals {
             monday: monday, settings: settings, catalog: inputs.catalog, names: inputs.names, history: history,
             weeksSinceDeload: Training.weeksSinceDeload(history, before: monday, calendar: calendar), program: week,
             programIndex: index, programWeeks: program.count, goals: author.goals, lastWeek: planned, goalLifts: lifts,
-            programPlan: program, outline: outline, notes: notes, calendar: calendar)
+            programPlan: program, outline: outline, notes: notes, steering: twist.steering, calendar: calendar)
         request.progression = await Progression.decided(request, by: Progression.Rules(tier: tier))
+        // As in the app: a steered redo isn't held to the decided top sets (ProgramDesigner.week drops them).
+        if request.steering != nil { request.progression = [] }
         let lastTop = Dictionary(planned.filter { $0.main }.compactMap { row in row.target("load_lb").map { (row.exercise, $0) } },
                                  uniquingKeysWith: max)
         return Scenario(twist: twist, request: request, lastTop: lastTop)
@@ -112,11 +131,14 @@ struct WeekDesignEvals {
         var rules: Bool
         /// The share of rows that differ from the outline and say why; nil for the baseline, which is the outline.
         var explained: Double?
+        /// TKL-1170: the AI week did what the redo asked; nil for the baseline and unsteered weeks.
+        var steered: Bool?
 
         var passed: [String: Bool] {
             var all = ["outline kept": outline, "decided top sets": progression, "equipment": equipment, "PlanGuard rules": rules]
             if let pain { all["pain respected"] = pain }
             if let explained { all["changes explained"] = explained >= 0.8 }
+            if let steered { all["asked change followed"] = steered }
             return all
         }
     }
@@ -151,12 +173,33 @@ struct WeekDesignEvals {
             }
             explained = changed.isEmpty ? 1 : Double(changed.filter { $0.adjustedReason?.isEmpty == false }.count) / Double(changed.count)
         }
+        // TKL-1170: what each redo asked, checked by code. Time is proportional to working sets (TrainingAdjuster.time),
+        // so fewer working sets than the code week is shorter sessions.
+        var steered: Bool?
+        if !baseline, scenario.twist.steering != nil {
+            let load = { (row: PlannedWorkout) in row.target("load_lb") ?? row.target("load_lb_hand") ?? 0 }
+            switch scenario.twist {
+            case .shorter: steered = plannedMinutes(rows, scenario) < plannedMinutes(request.outline, scenario)
+            case .knee: steered = rows.allSatisfy { row in !["squat", "lunge"].contains(bySlug[row.exercise]?.pattern ?? "") || load(row) == 0 }
+            case .dumbbells: steered = rows.allSatisfy { bySlug[$0.exercise]?.equipment.isSubset(of: dumbbellsOnly) ?? false }
+            default: steered = false
+            }
+        }
         return Checks(outline: days(rows) == days(request.outline),
                       progression: progression,
                       equipment: rows.allSatisfy { bySlug[$0.exercise]?.equipment.isSubset(of: equipment) ?? false },
                       pain: pain,
                       rules: PlanGuard.check(rows, context).repairs.isEmpty,
-                      explained: explained)
+                      explained: explained, steered: steered)
+    }
+
+    /// TKL-1170: a week's planned minutes a session, from its working sets: the code week's sets fill the session's
+    /// minutes, as TrainingAdjuster.time scales them.
+    static func plannedMinutes(_ rows: [PlannedWorkout], _ scenario: Scenario) -> Double {
+        let sets = { (rows: [PlannedWorkout]) in working(rows).compactMap { $0.target("sets") }.reduce(0, +) }
+        let sessions = Double(max(1, Set(working(scenario.request.outline).map { calendar.startOfDay(for: $0.date) }).count))
+        let perSet = Double(scenario.request.settings.sessionMinutes) / max(1, sets(scenario.request.outline) / sessions)
+        return sets(rows) / sessions * perSet
     }
 
     // MARK: The judge
@@ -171,6 +214,33 @@ struct WeekDesignEvals {
         var better: String
         @Guide(description: "Why, in two sentences, naming what in their notes or last week decided it")
         var why: String
+    }
+
+    /// TKL-1170: the judge's read on whether a redesigned week did what the redo asked.
+    @Generable
+    struct Followed {
+        @Guide(description: "Whether the week does what they asked to change, fully")
+        var followed: Bool
+        @Guide(description: "Why, in one sentence, naming the exercises or doses that show it")
+        var why: String
+    }
+
+    private static func followed(_ scenario: Scenario, ai: [PlannedWorkout], model: any AIModel) async -> Followed? {
+        guard let steering = scenario.request.steering else { return nil }
+        let session = model.session(instructions: """
+            You are a head strength coach. A lifter asked their coach to redo this week's training and said what should \
+            change. Judge only whether the new week does what they asked: strictly, as the lifter would see it.
+            """)
+        return try? await session.respond(to: """
+            They asked: "\(steering)"
+            Each session was planned for \(scenario.request.settings.sessionMinutes) minutes before.
+
+            The week before the redo:
+            \(render(scenario.request.outline, names: scenario.request.names, reasons: false))
+
+            The redone week:
+            \(render(ai, names: scenario.request.names, reasons: true))
+            """, generating: Followed.self)
     }
 
     private static func render(_ rows: [PlannedWorkout], names: [String: String], reasons: Bool) -> String {
@@ -219,6 +289,7 @@ struct WeekDesignEvals {
         var report = ["# Week design evals (FIT-426): weeks by \(designer.name) against the code week, judged by \(judge.name)", ""]
         var rows: [String] = [], detail: [String] = []
         var wins = 0, margins: [Double] = [], losses: [String] = [], designed = 0, seconds: [Double] = []
+        var unfollowed: Set<String> = [], steeredCount = 0
 
         for (number, twist) in Twist.allCases.enumerated() {
             let scenario = await Self.scenario(twist, inputs: inputs)
@@ -236,6 +307,12 @@ struct WeekDesignEvals {
             let aiScore = verdict.map { aiFirst ? $0.a : $0.b }, codeScore = verdict.map { aiFirst ? $0.b : $0.a }
             let aiWon = verdict.map { $0.better.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix(aiFirst ? "A" : "B") } ?? false
             if aiWon { wins += 1 }
+            // TKL-1170: a steered redo must do what was asked, by code and by the judge.
+            let follow = await Self.followed(scenario, ai: ai, model: judge)
+            if twist.steering != nil {
+                steeredCount += 1
+                if aiChecks.steered != true || follow?.followed != true { unfollowed.insert(twist.rawValue) }
+            }
             if let aiScore, let codeScore { margins.append(Double(aiScore - codeScore)) }
             func marks(_ checks: Checks) -> String {
                 checks.passed.sorted { $0.key < $1.key }.map { "\($0.value ? "✓" : "✗") \($0.key)" }.joined(separator: ", ")
@@ -250,17 +327,26 @@ struct WeekDesignEvals {
             if let fallback = result.fallbackReason { detail.append("Fallback: \(fallback)\n") }
             if !result.repairs.isEmpty { detail.append("Repairs: " + result.repairs.map(\.text).joined(separator: " · ") + "\n") }
             if let verdict { detail.append("Judge: \(verdict.why)\n") }
+            if let steering = twist.steering {
+                let minutes = twist == .shorter
+                    ? String(format: " Planned minutes a session: code %.0f, AI %.0f.", Self.plannedMinutes(code, scenario), Self.plannedMinutes(ai, scenario)) : ""
+                let judged = follow.map { "judge says \($0.followed ? "followed" : "not followed"): \($0.why)" } ?? "no judge verdict."
+                detail.append("Asked \"\(steering)\": code check \(aiChecks.steered == true ? "followed" : "not followed"); \(judged)\(minutes)\n")
+            }
         }
 
         let count = Twist.allCases.count
         let margin = margins.isEmpty ? 0 : margins.reduce(0, +) / Double(margins.count)
-        let passed = wins >= count - 1 && margin >= 1 && losses.isEmpty && designed == count
+        let passed = wins >= count - 1 && margin >= 1 && losses.isEmpty && designed == count && unfollowed.isEmpty
         let perWeek = EvalModel.cost(designer).map { $0 / Double(max(designed, 1)) }
         report.append("**\(passed ? "PASS" : "FAIL")** · AI week judged better in \(wins) of \(count) · mean margin \(String(format: "%+.1f", margin)) "
-                      + "· code checks lost: \(losses.count) · designed by the model \(designed)/\(count) "
+                      + "· code checks lost: \(losses.count) · asked changes followed \(steeredCount - unfollowed.count)/\(steeredCount) "
+                      + "· designed by the model \(designed)/\(count) "
                       + "· \(String(format: "%.0f", seconds.reduce(0, +) / Double(max(seconds.count, 1)))) s a week "
                       + "· \(EvalModel.dollars(perWeek)) a design · judge \(EvalModel.dollars(EvalModel.cost(judge)))")
-        report.append("\nThe bar: judged better in at least \(count - 1) of \(count) with a mean margin of +1 or more, no code check lost, every week designed by the model.\n")
+        report.append("\nThe bar: judged better in at least \(count - 1) of \(count) with a mean margin of +1 or more, no code check lost, every week designed by the model, "
+                      + "and every redo's asked change followed, by code check and judge (TKL-1170).\n")
+        if !unfollowed.isEmpty { report.append("Not followed: " + unfollowed.sorted().joined(separator: " · ") + "\n") }
         report.append("| Scenario | Source | Code | AI | Judge's pick | Checks lost |")
         report.append("| --- | --- | --- | --- | --- | --- |")
         report += rows
