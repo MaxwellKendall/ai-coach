@@ -104,6 +104,175 @@ enum WeekRedo: Equatable {
 
     /// The model failed or wasn't there: the week is as it was, and no redo was used.
     static let failed = "Couldn’t redo the week. It’s as it was; no redo used."
+
+    // MARK: TKL-1170: what a redo should change
+
+    /// The one-tap reasons the redo sheet offers; a tap fills the field, which stays editable.
+    static let reasons = ["Shorter sessions", "Easier", "Harder", "Different exercises", "Something hurts",
+                          "Different equipment this week"]
+
+    /// The redo sheet's answer: the field, and the reason last tapped.
+    struct Ask: Equatable {
+        var text = ""
+        var picked: String?
+
+        /// A tap on a reason: it fills the field.
+        mutating func pick(_ reason: String) {
+            text = reason
+            picked = reason
+        }
+
+        /// What the redesign is told, or nil while there's nothing to tell it (Redesign stays disabled).
+        var steering: String? { Planner.steered(text) }
+
+        /// How the sheet closed: Cancel spends no redo and sends nothing.
+        enum Outcome: Equatable {
+            case cancelled
+            case redesign(String)
+        }
+    }
+
+    /// The redo sheet's line under its title: what it costs, counted as the card counts.
+    static func askLine(left: Int) -> String {
+        "Tell the AI what to change. Logged days stay. Uses 1 of \(left) \(left == 1 ? "redo" : "redos") left."
+    }
+
+    /// "Redone: shorter sessions": what the week's last redo was asked, on its card; nil when it wasn't asked anything.
+    @MainActor
+    static func redone(_ plan: Plan?) -> String? {
+        guard let steering = Planner.steered(plan?.steering), (plan?.designs ?? 0) > 1 else { return nil }
+        let first = steering.prefix { !$0.isWhitespace }
+        // Keep "I", "DB" and other words written in capitals as they are.
+        let said = first.count > 1 && first != first.uppercased() ? steering.prefix(1).lowercased() + steering.dropFirst() : steering
+        let limit = 51
+        let body = said.count > limit
+            ? said.prefix(limit).trimmingCharacters(in: .whitespaces.union(.punctuationCharacters)) + "…" : said
+        return "Redone: \(body)"
+    }
+}
+
+/// TKL-1170: before a redo runs, what should change: a one-line field (dictation from the keyboard) and one-tap
+/// reasons. Redesign is disabled until there's something to tell the AI; Cancel spends nothing.
+struct RedoAskSheet: View {
+    let next: Bool
+    /// Redos left before this one, as the card counts them.
+    let left: Int
+    let done: (WeekRedo.Ask.Outcome) -> Void
+    @State private var ask = WeekRedo.Ask()
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Redo \(next ? "next" : "this") week").font(.title2.weight(.bold))
+                Spacer()
+                Button("Cancel") { done(.cancelled) }
+                    .font(.body)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("redo.cancel")
+            }
+            Text(WeekRedo.askLine(left: left))
+                .font(.subheadline).foregroundStyle(Color.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+            TextField("What should change?", text: $ask.text)
+                .font(.body)
+                .focused($focused)
+                .submitLabel(.go)
+                .onSubmit(redesign)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 52)
+                .background(Color.fill, in: .rect(cornerRadius: 14))
+                .padding(.top, 18)
+                .accessibilityIdentifier("redo.field")
+            FlowChips(items: WeekRedo.reasons, selected: ask.picked == ask.text ? ask.picked : nil) { ask.pick($0) }
+                .padding(.top, 14)
+            Spacer(minLength: 18)
+            Button(action: redesign) {
+                Label("Redesign the week", systemImage: "sparkles")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .disabled(ask.steering == nil)
+            .accessibilityIdentifier("redo.redesign")
+        }
+        .padding(22)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func redesign() {
+        guard let steering = ask.steering else { return }
+        done(.redesign(steering))
+    }
+}
+
+/// TKL-1170: the redo sheet's reasons, as chips that wrap.
+private struct FlowChips: View {
+    let items: [String]
+    let selected: String?
+    let tap: (String) -> Void
+
+    var body: some View {
+        WrapLayout(spacing: 8) {
+            ForEach(items, id: \.self) { item in
+                let on = item == selected
+                Button { tap(item) } label: {
+                    Text(item).font(.subheadline.weight(.medium))
+                        .foregroundStyle(on ? Color.white : Color.ink)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 40)
+                        .background(on ? Plate.current.mark : Color.fill, in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier("redo.reason.\(item)")
+            }
+        }
+    }
+}
+
+/// Lays its views out in rows, wrapping to the next when a row is full.
+private struct WrapLayout: Layout {
+    var spacing: Double
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(width: proposal.width ?? .infinity, subviews)
+        let height = rows.map(\.height).reduce(0, +) + spacing * Double(max(0, rows.count - 1))
+        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(width: bounds.width, subviews) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var width = 0.0; var height = 0.0 }
+
+    private func rows(width: Double, _ subviews: Subviews) -> [Row] {
+        var rows: [Row] = [Row()]
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            if !rows[rows.count - 1].indices.isEmpty, rows[rows.count - 1].width + spacing + size.width > width {
+                rows.append(Row())
+            }
+            var row = rows[rows.count - 1]
+            row.width += (row.indices.isEmpty ? 0 : spacing) + size.width
+            row.height = max(row.height, size.height)
+            row.indices.append(index)
+            rows[rows.count - 1] = row
+        }
+        return rows
+    }
 }
 
 /// TKL-1100: Program with no program yet: how many goals, over their chips.

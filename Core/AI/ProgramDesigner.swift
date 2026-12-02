@@ -40,6 +40,8 @@ enum ProgramDesigner {
         var outline: [PlannedWorkout] = []
         /// FIT-426: what they wrote lately, most recent first: "Thu, session: knee sore on lunges".
         var notes: [String] = []
+        /// TKL-1170: what they asked a redo to change ("Shorter sessions", "my knee hurts"), followed ahead of variety.
+        var steering: String?
         var calendar: Calendar = .current
     }
 
@@ -132,7 +134,7 @@ enum ProgramDesigner {
     static func week(_ request: Request, model: any AIModel = OnDeviceModel()) async -> Result {
         // FIT-426: a lift that hurt isn't held to its decided top set; the designer holds or eases it and says why.
         var request = request
-        request.progression = request.progression.filter { !sore($0.exercise, request) }
+        request.progression = decisions(request)
         let clock = ContinuousClock.now
         var settings = request.settings
         if request.program?.travel == true { settings.equipment.formIntersection(ProgramPlan.travelEquipment) }
@@ -184,6 +186,12 @@ enum ProgramDesigner {
         } catch {
             return fallback("\(error)", calls: log.calls.withLock { $0 })
         }
+    }
+
+    /// The decided top sets the week is held to: none when a redo asked for a change (TKL-1170: "my knee hurts" or
+    /// "dumbbells only" can't keep last week's barbell progression), and none for a lift that hurt (FIT-426).
+    static func decisions(_ request: Request) -> [Progression.Decision] {
+        request.steering != nil ? [] : request.progression.filter { !sore($0.exercise, request) }
     }
 
     static let painWords = ["sore", "pain", "hurt", "tweak", "ache", "twinge", "injur"]
@@ -280,7 +288,7 @@ enum ProgramDesigner {
             lines.append("This phase's plan: \(brief.focus). Main lifts: \(brief.mainLifts.joined(separator: ", ")), around \(brief.mainReps) reps; the rest around \(brief.accessoryReps).")
         }
         if !light { lines += aims(request) }
-        if !request.progression.isEmpty {
+        if !request.progression.isEmpty, request.steering == nil {
             lines.append("Main lifts' top sets this week, decided from how they went; keep to them, unless their notes report pain "
                          + "in that lift: then hold it or ease it, and say so in its change:\n"
                          + request.progression.map { Progression.line($0, names: request.names) }.joined(separator: "\n"))
@@ -312,6 +320,10 @@ enum ProgramDesigner {
             var other = request
             other.lastWeek = request.differentFrom
             lines.append("Make it different from this version, with other exercises where you can:\n" + lastWeek(other))
+        }
+        if let steering = request.steering {
+            lines.append("What they asked to change this week, in their words: \"\(steering.prefix(300))\". Follow it first, ahead of "
+                         + "variety and the starting shape (within the rules above), and give the change line on what it changed.")
         }
         let top = topSets(request)
         if !top.isEmpty { lines.append("Recent top sets:\n" + top) }

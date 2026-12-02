@@ -17,7 +17,9 @@ enum Planner {
     /// FIT-74: the on-device model designs the week (ProgramDesigner), off the main thread; TrainingGenerator's week
     /// stands meanwhile, and when the model can't. Days done, pinned or past keep what they have. Once per week.
     /// What the designer is told about a week: the profile, catalog, history, goals, program week and last week's plan.
-    static func designRequest(weekOf date: Date, in context: ModelContext, calendar: Calendar = .current) -> ProgramDesigner.Request? {
+    /// TKL-1170: `steering`, what a redo was asked to change, trimmed; blank is none.
+    static func designRequest(weekOf date: Date, in context: ModelContext, steering: String? = nil,
+                              calendar: Calendar = .current) -> ProgramDesigner.Request? {
         let monday = Week.start(of: date, calendar: calendar)
         guard let profile = try? context.fetch(FetchDescriptor<Profile>()).first, profile.isComplete,
               let templates = try? context.fetch(FetchDescriptor<Template>()),
@@ -42,7 +44,13 @@ enum Planner {
             programPlan: weeks, sleepHours: sleepHours(entries, before: monday, calendar: calendar),
             outline: (try? preview(weekOf: monday, in: context, calendar: calendar)) ?? [],
             notes: notes(entries, templates: templates, before: calendar.date(byAdding: .day, value: 7, to: monday)!, calendar: calendar),
-            calendar: calendar)
+            steering: steered(steering), calendar: calendar)
+    }
+
+    /// TKL-1170: what a redo was asked to change, trimmed, or nil when blank.
+    nonisolated static func steered(_ text: String?) -> String? {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// FIT-426: what they wrote in the two weeks before a week and in it so far, most recent first, for the designer:
@@ -119,7 +127,7 @@ enum Planner {
     /// landed; when it didn't, the week stays as it was.
     @discardableResult
     static func design(weekOf date: Date = .now, in context: ModelContext, model: any AIModel = OnDeviceModel(),
-                       force: Bool = false, calendar: Calendar = .current) async -> Bool {
+                       force: Bool = false, steering: String? = nil, calendar: Calendar = .current) async -> Bool {
         let monday = Week.start(of: date, calendar: calendar)
         guard model.isAvailable, !designing.weeks.contains(monday),
               let plan = try? plan(weekOf: monday, in: context), !isCoached(plan),
@@ -127,7 +135,7 @@ enum Planner {
               let profile = try? context.fetch(FetchDescriptor<Profile>()).first, profile.isComplete,
               let templates = try? context.fetch(FetchDescriptor<Template>()),
               let entries = try? context.fetch(FetchDescriptor<LogEntry>()),
-              var request = designRequest(weekOf: monday, in: context, calendar: calendar) else { return false }
+              var request = designRequest(weekOf: monday, in: context, steering: steering, calendar: calendar) else { return false }
         designing.weeks.insert(monday)
         defer { designing.weeks.remove(monday) }
         let meter = claude(model)
@@ -151,7 +159,7 @@ enum Planner {
             \(spent.tokens) tokens $\(String(format: "%.4f", spent.cost), privacy: .public) \(String(format: "%.1f", result.seconds), privacy: .public) s
             """)
         // [verify] TKL-846: a day logged while the model worked keeps its sessions too.
-        return land(result, on: plan, force: force, spent: spent,
+        return land(result, on: plan, force: force, steering: request.steering, spent: spent,
                     entries: (try? context.fetch(FetchDescriptor<LogEntry>())) ?? entries, templates: templates, in: context,
                     calendar: calendar)
     }
@@ -159,16 +167,19 @@ enum Planner {
     /// TKL-846: Lifter Pro's "Plan/Redo this week with AI": `design` with `force`, on a week with nothing in it too. A
     /// week with no plan is planned by code first, so the model's week has one to land on; a plan without sessions is
     /// designed as it is. When the model can't, the week is as it was: a plan made for the try goes again.
+    /// TKL-1170: a redo (a week the model designed before) runs only with `steering`, what they asked it to change;
+    /// without it nothing is sent and no redo is used. The first plan needs none.
     @discardableResult
     static func designOnRequest(weekOf date: Date, in context: ModelContext, model: any AIModel,
-                                calendar: Calendar = .current) async -> Bool {
+                                steering: String? = nil, calendar: Calendar = .current) async -> Bool {
         let monday = Week.start(of: date, calendar: calendar)
         guard model.isAvailable, !designing.weeks.contains(monday) else { return false }
         let existing = (try? plan(weekOf: monday, in: context)) ?? nil
+        if let existing, existing.designs > 0, steered(steering) == nil { return false }
         let made = existing == nil ? (try? generate(weekOf: monday, in: context, calendar: calendar)) ?? nil : nil
         guard let plan = existing ?? made else { return false }
         let designedBy = plan.designedBy
-        if await design(weekOf: monday, in: context, model: model, force: true, calendar: calendar) { return true }
+        if await design(weekOf: monday, in: context, model: model, force: true, steering: steering, calendar: calendar) { return true }
         // Planned again meanwhile: that plan is someone else's to keep.
         guard ((try? self.plan(weekOf: monday, in: context)) ?? nil)?.id == plan.id else { return false }
         if made != nil { context.delete(plan) } else { plan.designedBy = designedBy }
@@ -184,7 +195,7 @@ enum Planner {
     /// A designed week replaces the plan's, but for days done or pinned. The first landing marks the plan designed
     /// either way; a forced one that falls back leaves the week as it was. What it cost is added either way.
     @discardableResult
-    private static func land(_ result: ProgramDesigner.Result, on plan: Plan, force: Bool = false,
+    private static func land(_ result: ProgramDesigner.Result, on plan: Plan, force: Bool = false, steering: String? = nil,
                              spent: (tokens: Int, cost: Double) = (0, 0), entries: [LogEntry], templates: [Template],
                              in context: ModelContext, calendar: Calendar) -> Bool {
         guard force || plan.designedBy == nil else { return false }
@@ -197,6 +208,8 @@ enum Planner {
                             calendar: calendar)
             plan.warnings = result.week.warnings
             plan.designs += 1
+            // TKL-1170: what this design was asked to change, for the card; a design asked nothing clears it.
+            plan.steering = steering
         }
         if result.source == .model || plan.designedBy == nil { plan.designedBy = result.source.rawValue }
         try? context.save()

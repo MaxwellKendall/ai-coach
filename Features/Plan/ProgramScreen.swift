@@ -49,6 +49,9 @@ struct ProgramScreen: View {
     @State private var programLink: SharedLink?
     /// TKL-846: the Mondays whose redo the model couldn't do; the card says so, with Try again.
     @State private var redoFailed: Set<Date> = []
+    /// TKL-1170: the week whose redo is asking what to change, and what each week's last redo was asked (for Try again).
+    @State private var asking: RedoAsk?
+    @State private var redoSteering: [Date: String] = [:]
     /// TKL-745: day currently hovered during a drag-and-drop reorder, and haptic trigger.
     @State private var dropTarget: Date?
     @State private var reorderTick = 0
@@ -143,6 +146,12 @@ struct ProgramScreen: View {
             .sheet(item: $programLink) { ActivityView(link: $0).presentationDetents([.medium, .large]) }
             .screenBackground()
             .toolbar(.hidden, for: .navigationBar)
+        }
+        .sheet(item: $asking) { ask in
+            RedoAskSheet(next: ask.next, left: ask.left) { outcome in
+                asking = nil
+                if case .redesign(let steering) = outcome { run(ask.monday, steering: steering) }
+            }
         }
         .sheet(item: $regenerating) { request in
             if let profile = profiles.first {
@@ -348,15 +357,16 @@ struct ProgramScreen: View {
     /// FIT-426: Lifter Pro's AI planning of a week (TKL-846: this week or next), on request (`Planner.designOnRequest`).
     /// The week stays usable throughout, and stays as it was when the model can't.
     @discardableResult
-    private func planWeek(_ monday: Date) async -> Bool {
+    private func planWeek(_ monday: Date, steering: String?) async -> Bool {
         #if DEBUG
         if DebugRole.uiTesting {
             guard DebugRole.aiWeeks else { return false }
-            return await Planner.designOnRequest(weekOf: monday, in: context, model: StubDesigner.week(of: monday, in: context))
+            return await Planner.designOnRequest(weekOf: monday, in: context, model: StubDesigner.week(of: monday, in: context),
+                                                 steering: steering)
         }
         #endif
         return await Planner.designOnRequest(weekOf: monday, in: context,
-                                             model: LanguageModel.weeks(signedIn: account.user != nil))
+                                             model: LanguageModel.weeks(signedIn: account.user != nil), steering: steering)
     }
 
     /// What an empty week says under "Nothing planned yet". TKL-845 asks for a goal, or for the target date once
@@ -389,7 +399,7 @@ struct ProgramScreen: View {
                         Text(WeekRedo.failed).font(.subheadline).foregroundStyle(Color.warn)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Button("Try again") { redo(monday) }
+                        Button("Try again") { redo(monday, retry: true) }
                             .font(.subheadline.weight(.semibold))
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("\(id).retry")
@@ -399,6 +409,14 @@ struct ProgramScreen: View {
                     .accessibilityIdentifier("\(id).failed")
                 }
                 let caption = WeekRedo.caption(state, next: next)
+                if state != .designing, let redone = WeekRedo.redone(try? Planner.plan(weekOf: monday, in: context)) {
+                    Label(redone, systemImage: "arrow.triangle.2.circlepath")
+                        .font(.footnote.weight(.medium)).foregroundStyle(Color.inkMuted)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                        .accessibilityIdentifier("\(id).redone")
+                }
                 if state == .designing {
                     VStack(spacing: 8) {
                         RedoProgress().accessibilityHidden(true)
@@ -458,13 +476,24 @@ struct ProgramScreen: View {
     }
 
     /// TKL-846: a free lifter gets the Lifter Pro paywall; Lifter Pro has the AI plan the week, the screen usable meanwhile.
-    private func redo(_ monday: Date) {
+    /// TKL-1170: a redo (a week the AI designed before) first asks what should change; the first plan runs at once.
+    /// Try again after a failure reuses what was asked.
+    private func redo(_ monday: Date, retry: Bool = false) {
         // FIT-453: the end of a swipe that started on the button isn't a tap on it.
         guard !swipes.swiping() else { return }
         guard pro.lifterPro else { return pro.paywall = true }
+        let plan = (try? Planner.plan(weekOf: monday, in: context)) ?? nil
+        guard let plan, plan.designs > 0 else { return run(monday, steering: nil) }
+        if retry, let steering = redoSteering[monday] { return run(monday, steering: steering) }
+        let next = WeekRedo.target(cardWeek: monday) == .nextWeek
+        asking = RedoAsk(monday: monday, next: next, left: max(0, 1 + Planner.redesignsPerWeek - plan.designs))
+    }
+
+    private func run(_ monday: Date, steering: String?) {
         redoFailed.remove(monday)
+        if let steering { redoSteering[monday] = steering }
         Task {
-            if !(await planWeek(monday)) { redoFailed.insert(monday) }
+            if !(await planWeek(monday, steering: steering)) { redoFailed.insert(monday) }
         }
     }
 
@@ -1278,4 +1307,13 @@ extension [Planner.SketchDay] {
         }
         return days
     }
+}
+
+/// TKL-1170: the week a redo sheet asks about.
+struct RedoAsk: Identifiable {
+    var monday: Date
+    var next: Bool
+    /// Redos left before this one, as the card counts them.
+    var left: Int
+    var id: Date { monday }
 }

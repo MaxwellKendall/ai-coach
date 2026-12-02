@@ -148,6 +148,8 @@ struct StubDesigner: AIModel {
 
     final class Calls: Sendable {
         let count = Mutex(0)
+        /// TKL-1170: each prompt it was asked, for tests of what the designer is told.
+        let prompts = Mutex<[String]>([])
     }
 
     var name: String { "stub" }
@@ -198,6 +200,7 @@ struct StubDesigner: AIModel {
 
         func respond<Content: Generable>(to prompt: String, generating type: Content.Type) async throws -> Content {
             calls.count.withLock { $0 += 1 }
+            calls.prompts.withLock { $0.append(prompt) }
             await MainActor.run { DebugRole.modelCalls += 1 }
             let answer: JSON
             if type == ProgramDesigner.DesignedWeek.self {

@@ -19,6 +19,9 @@ final class Plan {
     /// FIT-426: what designing this week cost through our server, every try summed, fallbacks too (they use tokens).
     var designTokens = 0
     var designCostUSD = 0.0
+    /// TKL-1170: what the last redo was asked to change ("Shorter sessions"), for the card's "Redone: …"; nil when the
+    /// model's last design wasn't asked anything.
+    var steering: String?
     var createdAt: Date
     var updatedAt: Date
 
