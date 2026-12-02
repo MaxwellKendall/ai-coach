@@ -182,4 +182,70 @@ struct StartAnswersTests {
         answers.hurts = ["knees", "shoulders"]
         #expect(answers.hurtHint == "We’ll train around your shoulder and knee.")
     }
+
+    // MARK: TKL-1183: verify follow-ups from TKL-1174
+
+    @MainActor @Test func anOverheadPressGoalIsAGoalOption() throws {
+        let option = try #require(GoalOption.all.first { $0.metric == "standing-military-press.1rm_lb" })
+        #expect(option.exercise == "standing-military-press")
+        #expect(option.measure == .load)
+        #expect(option.unit == "lb")
+        #expect(option.name == "Overhead press max")
+        #expect(option.title(target: 135) == "Press 135")
+        let goal = Goal(kind: .training, metric: "standing-military-press.1rm_lb", target: 135, unit: "lb")
+        #expect(Planner.goalLines([goal]) == ["Press 135"])
+    }
+
+    @MainActor @Test func aPullUpSetIsSavedAsRepsWithoutAWeight() throws {
+        let context = ModelContext(try AppSchema.container(inMemory: true))
+        let profile = Profile(age: 30, weightLb: 0)
+        context.insert(profile)
+        try context.save()
+        var answers = Self.fixture
+        answers.lifts = [StartAnswers.Lift(slug: "pull-up", reps: 8)]
+        #expect(answers.lifts[0].hasSet, "no weight needed")
+        #expect(answers.lifts[0].estimate == "≈ 8 strict reps")
+        #expect(answers.hasNumbers)
+
+        try answers.save(to: profile, in: context, now: Self.now, calendar: Self.calendar)
+
+        #expect(profile.starts.map(\.exercise) == ["pull-up"])
+        #expect(profile.starts.first?.value("reps") == 8)
+        #expect(profile.starts.first?.value("load_lb") == nil)
+        let goals = try context.fetch(FetchDescriptor<Goal>())
+        #expect(goals.map(\.metric) == ["pull-up.reps"])
+        #expect(goals.first?.baseline == 8)
+        #expect(goals.first?.unit == "reps")
+    }
+
+    @Test func aDumbbellProgramsGoalLineIsPerHand() throws {
+        var answers = Self.fixture
+        answers.gym = .dumbbells
+        answers.lifts = [StartAnswers.Lift(slug: "bench-press", never: true)]
+        let program = try #require(answers.program())
+        let line = try #require(answers.goalLine(now: Self.now, calendar: Self.calendar))
+        let projection = try #require(program.projection(days: answers.days.count, deloads: answers.deloads(program)))
+        #expect(line.exercise == projection.exercise)
+        #expect(projection.perHand)
+        #expect(line.perHand)
+        #expect(line.phrase(calendar: Self.calendar).contains("\(Int(line.target.rounded())) lb/hand by "))
+    }
+
+    @Test func aGoalLinesUnitIsPerHandOnlyWhenTheProjectionIs() throws {
+        let date = Self.now
+        let barbell = StartAnswers.GoalLine(exercise: "back-squat", lift: "Back Squat", from: 200, target: 250, date: date)
+        #expect(!barbell.perHand)
+        #expect(barbell.phrase(calendar: Self.calendar).hasPrefix("Back Squat 250 lb by "))
+        let dumbbell = StartAnswers.GoalLine(exercise: "dumbbell-bench-press", lift: "Dumbbell Bench Press", from: 40, target: 55,
+                                             date: date, perHand: true)
+        #expect(dumbbell.phrase(calendar: Self.calendar).hasPrefix("Dumbbell Bench Press 55 lb/hand by "))
+        // A goal line saved before TKL-1183 (no perHand key) still decodes, as lb.
+        let old = try JSONEncoder().encode(barbell)
+        var json = try #require(JSONSerialization.jsonObject(with: old) as? [String: Any])
+        json.removeValue(forKey: "perHand")
+        let decoded = try JSONDecoder().decode(StartAnswers.GoalLine.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(decoded == barbell)
+        let roundTrip = try JSONDecoder().decode(StartAnswers.GoalLine.self, from: JSONEncoder().encode(dumbbell))
+        #expect(roundTrip.perHand)
+    }
 }

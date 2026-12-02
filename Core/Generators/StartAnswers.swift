@@ -186,7 +186,7 @@ struct StartAnswers: Codable, Equatable, Sendable {
 
     // MARK: The paywall's goal
 
-    /// "Back Squat 250 lb by Mar 1": the ready program's projection (`ReadyProgram.projection`) for the first goal lift
+    /// "Back Squat 250 lb by Mar 1" ("… lb/hand …" for dumbbells): the ready program's projection (`ReadyProgram.projection`) for the first goal lift
     /// it trains as a main lift, else for its own main lift. Nil for a program with no load to promise.
     struct GoalLine: Codable, Equatable, Sendable {
         var exercise: String
@@ -194,6 +194,31 @@ struct StartAnswers: Codable, Equatable, Sendable {
         var from: Double
         var target: Double
         var date: Date
+        /// TKL-1183: a dumbbell program's load is a hand's ("55 lb/hand").
+        var perHand = false
+
+        init(exercise: String, lift: String, from: Double, target: Double, date: Date, perHand: Bool = false) {
+            self.exercise = exercise
+            self.lift = lift
+            self.from = from
+            self.target = target
+            self.date = date
+            self.perHand = perHand
+        }
+
+        /// A line saved before TKL-1183 has no `perHand`: it was a barbell's.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            exercise = try container.decode(String.self, forKey: .exercise)
+            lift = try container.decode(String.self, forKey: .lift)
+            from = try container.decode(Double.self, forKey: .from)
+            target = try container.decode(Double.self, forKey: .target)
+            date = try container.decode(Date.self, forKey: .date)
+            perHand = try container.decodeIfPresent(Bool.self, forKey: .perHand) ?? false
+        }
+
+        /// "lb", or "lb/hand" for a dumbbell program.
+        var unit: String { perHand ? "lb/hand" : "lb" }
 
         func sentence(calendar: Calendar = .current) -> String {
             "A plan that adapts until you hit \(phrase(calendar: calendar)), for under $1 a week."
@@ -201,7 +226,7 @@ struct StartAnswers: Codable, Equatable, Sendable {
 
         /// "Back Squat 250 lb by Mar 1", the part of the sentence in the plate colour (TKL-1175).
         func phrase(calendar: Calendar = .current) -> String {
-            "\(lift) \(Int(target.rounded())) lb by \(dateText(calendar: calendar))"
+            "\(lift) \(Int(target.rounded())) \(unit) by \(dateText(calendar: calendar))"
         }
 
         func dateText(calendar: Calendar = .current) -> String {
@@ -215,7 +240,7 @@ struct StartAnswers: Codable, Equatable, Sendable {
     func goalLine(now: Date = .now, calendar: Calendar = .current) -> GoalLine? {
         guard let program = program(), let projection = projection(program) else { return nil }
         return GoalLine(exercise: projection.exercise, lift: Self.name(projection.exercise), from: projection.from, target: projection.end,
-                        date: Self.end(of: program, now: now, calendar: calendar))
+                        date: Self.end(of: program, now: now, calendar: calendar), perHand: projection.perHand)
     }
 
     private func projection(_ program: ReadyProgram) -> ReadyProgram.Projection? {

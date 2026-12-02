@@ -281,10 +281,10 @@ struct StartGoalCard: View {
         let target = Int(goal.target.rounded())
         Played(id: "paywall.goal", shown: true, delays: [.milliseconds(150), .milliseconds(450), .milliseconds(750)],
                animation: { $0 == 0 ? .timingCurve(0.3, 0.7, 0.3, 1, duration: 1.2) : .easeOut(duration: 0.25) },
-               label: "\(goal.lift), from \(Int(goal.from.rounded())) to \(target) lb by \(goal.dateText()). Week 4: missed reps, weight held") { step in
+               label: "\(goal.lift), from \(Int(goal.from.rounded())) to \(target) \(goal.unit) by \(goal.dateText()). Week 4: missed reps, weight held") { step in
             VStack(alignment: .leading, spacing: 0) {
                 StartEyebrow(goal.lift)
-                CountingNumber(value: step >= 1 ? goal.target : goal.from) { "\(abs($0 - goal.target) < 0.01 ? target : Int(TrainingGenerator.roundTo5($0))) lb" }
+                CountingNumber(value: step >= 1 ? goal.target : goal.from) { "\(abs($0 - goal.target) < 0.01 ? target : Int(TrainingGenerator.roundTo5($0))) \(goal.unit)" }
                     .font(.display(36, weight: .heavy)).tracking(-1)
                 Text("by \(Text(goal.dateText()).bold())").font(.subheadline).foregroundStyle(Color.inkMuted)
                 chart(step).frame(height: 84).padding(.top, 6)
