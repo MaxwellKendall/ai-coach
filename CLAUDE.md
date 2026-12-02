@@ -14,6 +14,7 @@ Linear project: **barbrabell** (team TKL): https://linear.app/software-studio/pr
 - `infra/`: AWS CDK (TypeScript). `lib/stack.ts` is the whole stack; `lambda/` (MCP, sync, coach, Stripe, AI proxy, share pagesâ€¦), `resolvers/`, `graphql/`, `scripts/`, `test/` (vitest). Background: `infra/README.md`.
 - `web/`: coach dashboard, Vite + React + TS, served at `/app`. `shared/`: TS shared by web and infra.
 - `plugin/`: the Claude plugin (skills + connector). `directories/`: ChatGPT, Claude, MCP-registry listing builds.
+- `packages/studio-appstore/`: `@studio/appstore` (TKL-1180), the App Store Connect client and subscriptions as code, vendored from `studio-platform/packages/appstore` with a `VENDORED.json` manifest. Don't edit it here (`scripts/studio-appstore.test.mjs` fails): change it upstream, then `npm run vendor -- <this repo>/packages/studio-appstore` there. `scripts/asc.mjs` and `scripts/subscriptions.mjs` re-export it.
 - `appstore/`: listing screenshots and headers. `scripts/`: eval runners and the review demo video.
 - `project.yml`: XcodeGen spec (the `.xcodeproj` is generated and gitignored). `AICoach.storekit`: local StoreKit config.
 
@@ -92,6 +93,7 @@ The release tooling is on `main`: `npm run release` (`scripts/release-lock.py` â
 - `npm run release -- --build N`: reuses processed TestFlight build N (no bump, archive or upload; no price or offer writes) to set the listing after a run that uploaded but stopped before it (TKL-1129, `RELEASE.md`). Subscription copy App Store Connect refuses as unmodifiable (409) is kept and reported, not a failure.
 - `npm run release -- submit`: creates the review submission. Submission is Maxwell's.
 - `npm run release -- products`: products-only write (subscriptions), only when Maxwell has said to apply the subscription plan.
+- `npm run subscriptions -- --dry-run`: the shared `@studio/appstore` command; reads only and prints the subscriptions plan ("No changes." when App Store Connect matches `appstore/subscriptions.json`). Without `--dry-run` it writes through the same `scripts/release-lock.py` bundle lock as `npm run release`, under the same rule as `products`.
 - Stop if release reports the Paid Apps agreement inactive (the Account Holder signs it under Business; no API). Before submit: every subscription ready, paywall screenshots present, and the review video URL below returns 200.
 Paywall screenshots: `npm run paywall-shots` regenerates `appstore/screenshots/{lifter,coach}-pro.png` with a clean status bar (`PAYWALL_SIMULATOR=<name or UDID>` to use another simulator).
 Review demo video: `npm run demo-video` (`scripts/demo-video.mjs`): an XCUITest (`ReviewDemoUITests`) signs in as the demo client and then the demo coach; `simctl io recordVideo` + ffmpeg write `build/review/demo.mp4`, then it reports which screens of `appstore/review/screens.json` the video never showed (`-- --require-coverage` fails on gaps). `npm run screens` regenerates that inventory.

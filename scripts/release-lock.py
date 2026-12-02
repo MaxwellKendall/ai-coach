@@ -1,4 +1,4 @@
-"""Serialize App Store release writes for this bundle ID on this Mac."""
+"""Serialize App Store release and subscription writes for this bundle ID on this Mac."""
 
 import fcntl
 import json
@@ -89,13 +89,29 @@ def acquire_lock(root):
             return os.dup(lock.fileno())
 
 
+SCRIPTS = {
+    "scripts/release.mjs",
+    "scripts/subscriptions-cli.mjs",
+}
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     args = sys.argv[1:]
+    script = "scripts/release.mjs"
+    if args and args[0] == "--script":
+        if len(args) < 2 or args[1] not in SCRIPTS:
+            print(f"Unknown locked script: {args[1] if len(args) >= 2 else '(missing)'}", file=sys.stderr)
+            sys.exit(1)
+        script = args[1]
+        args = args[2:]
     if not {"--dry-run", "--help", "-h"}.intersection(args):
         lock_fd = acquire_lock(root)
         os.set_inheritable(lock_fd, True)
-    os.execvp("node", ["node", str(root / "scripts/release.mjs"), *args])
+        os.environ["RELEASE_LOCK_PID"] = str(os.getpid())
+    else:
+        os.environ.pop("RELEASE_LOCK_PID", None)
+    os.execvp("node", ["node", str(root / script), *args])
 
 
 if __name__ == "__main__":

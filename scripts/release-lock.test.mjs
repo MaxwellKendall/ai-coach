@@ -139,3 +139,114 @@ test("a held lock names the processes that hold it, even when the recorded PID i
   }
   assert.equal(run("takeover").status, 0);
 });
+
+test("npm subscriptions shares the bundle lock with npm release across worktrees", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "subscriptions-lock-test-"));
+  const writes = join(dir, "writes");
+  const ready = join(dir, "ready");
+  const env = { ...process.env, HOME: dir, TEST_WRITES: writes, TEST_READY: ready };
+  const mockFor = (kind) => `
+    import { appendFileSync, writeFileSync } from "node:fs";
+    if (process.argv.includes("--dry-run") || process.argv.includes("--help") || process.argv.includes("-h")) process.exit(0);
+    appendFileSync(process.env.TEST_WRITES, process.env.FACTORY_RUN_ID + ":${kind}\\n");
+    if (process.env.FACTORY_RUN_ID === "release-holder" || process.env.FACTORY_RUN_ID === "sub-holder") {
+      writeFileSync(process.env.TEST_READY, String(process.pid));
+      setInterval(() => {}, 1000);
+    }
+  `;
+  const roots = ["first", "second"].map((name) => {
+    const root = join(dir, name);
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    mkdirSync(join(root, "appstore"));
+    for (const file of ["package.json", "appstore/review.json", "scripts/release-lock.py"]) {
+      cpSync(new URL(`../${file}`, import.meta.url), join(root, file));
+    }
+    writeFileSync(join(root, "scripts", "release.mjs"), mockFor("release"));
+    writeFileSync(join(root, "scripts", "subscriptions-cli.mjs"), mockFor("subscriptions"));
+    return root;
+  });
+
+  const liveHolders = [];
+  t.after(async () => {
+    for (const { child, closed } of liveHolders) {
+      if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, "SIGKILL");
+      await closed;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const startHolder = async (script, id) => {
+    rmSync(ready, { force: true });
+    const child = spawn("npm", ["run", script], {
+      cwd: roots[0], env: { ...env, FACTORY_RUN_ID: id }, detached: true, stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const closed = once(child, "close");
+    liveHolders.push({ child, closed });
+    for (let tries = 0; !existsSync(ready) && tries < 1200; tries++) await setTimeout(25);
+    assert.ok(existsSync(ready), `${script} holder reached stub: ${stderr}`);
+    return { child, closed, pid: Number(readFileSync(ready, "utf8")) };
+  };
+  const run = (script, id, ...args) => spawnSync("npm", ["run", script, "--", ...args], {
+    cwd: roots[1], env: { ...env, FACTORY_RUN_ID: id }, encoding: "utf8", timeout: 30000,
+  });
+
+  const lockFile = join(dir, "dev/factory/state/locks/com.maxwellkendall.aicoach.release.lock");
+
+  // 1. npm run release holds the lock; npm run subscriptions writes are blocked, dry-run/help pass.
+  const rel = await startHolder("release", "release-holder");
+  for (const args of [[], ["--screenshots"]]) {
+    const blocked = run("subscriptions", "sub-contender", ...args);
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.match(blocked.stderr, /release-holder.*PID/i);
+    assert.match(blocked.stderr, new RegExp(`Processes holding the lock:[\\s\\S]*\\b${rel.pid}\\b`));
+  }
+  assert.equal(run("subscriptions", "sub-dry", "--dry-run").status, 0);
+  assert.equal(run("subscriptions", "sub-help", "--help").status, 0);
+
+  // Direct node scripts/subscriptions-cli.mjs is also serialized on the same bundle lock.
+  const repoRoot = new URL("..", import.meta.url);
+  const directBlocked = spawnSync("node", ["scripts/subscriptions-cli.mjs"], {
+    cwd: repoRoot, env: { ...env, FACTORY_RUN_ID: "direct-contender" }, encoding: "utf8", timeout: 30000,
+  });
+  assert.equal(directBlocked.status, 1, directBlocked.stderr);
+  assert.match(directBlocked.stderr, /release-holder.*PID/i);
+  assert.match(directBlocked.stderr, new RegExp(`Processes holding the lock:[\\s\\S]*\\b${rel.pid}\\b`));
+  const directHelp = spawnSync("node", ["scripts/subscriptions-cli.mjs", "--help"], {
+    cwd: repoRoot, env: { ...env, FACTORY_RUN_ID: "direct-help" }, encoding: "utf8", timeout: 30000,
+  });
+  assert.equal(directHelp.status, 0, directHelp.stderr);
+
+  process.kill(rel.pid, "SIGKILL");
+  await rel.closed;
+
+  // 2. npm run subscriptions holds the lock; npm run release and another subscriptions write are blocked.
+  const sub = await startHolder("subscriptions", "sub-holder");
+  assert.equal(readFileSync(lockFile, "utf8"), `sub-holder (PID ${sub.pid})\n`);
+  for (const [script, args] of [
+    ["release", []],
+    ["release", ["products"]],
+    ["subscriptions", []],
+  ]) {
+    const blocked = run(script, "contender", ...args);
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.match(blocked.stderr, /sub-holder.*PID/i);
+    assert.match(blocked.stderr, new RegExp(`Processes holding the lock:[\\s\\S]*\\b${sub.pid}\\b`));
+  }
+  assert.equal(run("release", "rel-dry", "--dry-run").status, 0);
+  assert.equal(run("release", "rel-dry-products", "--dry-run", "products").status, 0);
+  assert.equal(run("subscriptions", "sub-dry", "--dry-run").status, 0);
+  assert.equal(run("subscriptions", "sub-help", "--help").status, 0);
+
+  process.kill(sub.pid, "SIGKILL");
+  await sub.closed;
+
+  // 3. After the subscriptions holder dies, both release and subscriptions recover cleanly.
+  assert.equal(run("release", "after-release", "products").status, 0);
+  assert.equal(run("subscriptions", "after-sub").status, 0);
+  assert.equal(
+    readFileSync(writes, "utf8"),
+    "release-holder:release\nsub-holder:subscriptions\nafter-release:release\nafter-sub:subscriptions\n",
+  );
+});
