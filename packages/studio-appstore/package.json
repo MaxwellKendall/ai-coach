@@ -1,0 +1,19 @@
+{
+  "name": "@studio/appstore",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "App Store Connect client and subscriptions as code, shared by the studio's iOS apps (TKL-1180)",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./asc": "./src/asc.mjs",
+    "./subscriptions": "./src/subscriptions.mjs",
+    "./run": "./src/run.mjs",
+    "./vendored": "./src/vendored.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "vendor": "node scripts/vendor.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

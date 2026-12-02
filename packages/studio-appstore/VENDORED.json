@@ -1,0 +1,14 @@
+{
+  "note": "Vendored copy. Do not edit: change it in studio-platform and run its `npm run vendor -- <this dir>`.",
+  "source": "MaxwellKendall/studio-platform packages/appstore",
+  "commit": "489f7e28f834",
+  "files": {
+    "package.json": "4440af06c2e87ce97904f41d961fa229e3705f235b1c3dbea83745182a062b0b",
+    "README.md": "03d4c1b0717cf8288210b2aa165a2e778ce9c4dc2ff35aad724f7657351da4e1",
+    "src/asc.mjs": "2fa498a5ea367794165f794e47565953f3003fbb79fdf6bb809399437ed24f9b",
+    "src/index.mjs": "6257e0b9853797ec027c76a74b3c78cc669b32f0daef9c1f73f7ff947dfc861a",
+    "src/run.mjs": "ddc5d748c6b6059499dcff903c35cb7395cab93d437c4ac63b3ece51a5a2e34d",
+    "src/subscriptions.mjs": "84255213b293f02419b4123cc9b89bcc3bf1a7ba39341172e1731bb909672502",
+    "src/vendored.mjs": "4ae8e8beb554dc2780bb15954f607be4b7f1e4eced002032483285846b93e81c"
+  }
+}
