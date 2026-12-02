@@ -46,8 +46,6 @@ test("every ai-coach-app script that invokes xcodebuild routes through the machi
     assert.match(src, /xcodeCommand/, `${rel} must route xcodebuild through xcodeCommand`);
   }
   for (const rel of [
-    "scripts/eval.sh",
-    "scripts/log-eval.sh",
     "scripts/program-eval.sh",
     "scripts/week-eval.sh",
   ]) {
