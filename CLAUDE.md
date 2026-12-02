@@ -34,6 +34,7 @@ Every `xcodebuild` on this machine goes through the machine-wide Xcode build loc
 | infra + MCP + Lambdas | `cd infra && npx tsc --noEmit -p . && npx vitest run` | ~45 s |
 | dashboard | `npm --prefix web test` (vitest); type check + build: `npm --prefix web run build` | ~1 s each |
 | demo-clip scripts | `python3 -m unittest discover -s scripts/tests` | <1 s |
+| Lifter Pro scenarios | `npm run scenarios [-- testName]` (TKL-751: `LifterScenarioTests` only, stub designer, no API spend) → `build/scenarios/*.txt`, what the week's designer was told in each | ~1 min warm |
 | program eval | `scripts/program-eval.sh [model=on-device] [weeks=12] [filter]` → `Tests/Evals/program-results-<model>.md` | ~4.5 min with weeks=0; longer with probes |
 | week eval | `scripts/week-eval.sh [designer=claude-haiku-5-5] [judge=gpt-6-astra]` → `Tests/Evals/week-results-<designer>.md` | ~3 min, ~$0.16 of API credit |
 
