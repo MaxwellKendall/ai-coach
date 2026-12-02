@@ -138,6 +138,7 @@ struct WinWords {
         case "squat": "a \(target) lb squat"
         case "bench": "a \(target) lb bench"
         case "deadlift": "a \(target) lb deadlift"
+        case "press": "a \(target) lb overhead press"
         case "pullups": "\(target) pull-ups"
         case "pushups": "\(target) push-ups"
         case "5k", "10k", "half", "marathon": option!.title(target: win.target ?? 0)
@@ -150,6 +151,7 @@ struct WinWords {
         case "squat": "squat"
         case "bench": "bench"
         case "deadlift": "deadlift"
+        case "press": "press"
         case "pullups": "pull-up"
         case "pushups": "push-up"
         case "5k", "10k": option!.id.uppercased()

@@ -26,7 +26,7 @@ enum NewGoal {
     /// number when there's no start.
     static func suggested(_ option: GoalOption, from start: Double?) -> Double {
         guard let start else {
-            return ["squat": 225, "bench": 185, "deadlift": 275, "pullups": 10, "pushups": 30, "weight": 180][option.id]
+            return ["squat": 225, "bench": 185, "deadlift": 275, "press": 115, "pullups": 10, "pushups": 30, "weight": 180][option.id]
                 ?? (option.meters.map { $0 * 0.3 } ?? 100)
         }
         switch option.measure {

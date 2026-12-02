@@ -24,6 +24,9 @@ struct GoalOption: Identifiable, Sendable {
                    metric: "bench-press.1rm_lb", unit: "lb", measure: .load, exercise: "bench-press"),
         GoalOption(id: "deadlift", title: "Deadlift more", why: "A heavier estimated max.", kind: .training,
                    metric: "deadlift.1rm_lb", unit: "lb", measure: .load, exercise: "deadlift"),
+        // TKL-1183: first launch v3 offers Overhead Press as a goal lift, so its goal shows wherever goals do.
+        GoalOption(id: "press", title: "Press more", why: "A heavier estimated max overhead.", kind: .training,
+                   metric: "standing-military-press.1rm_lb", unit: "lb", measure: .load, exercise: "standing-military-press"),
         GoalOption(id: "pullups", title: "More pull-ups", why: "Strict, in a row.", kind: .training,
                    metric: "pull-up.reps", unit: "reps", measure: .reps, exercise: "pull-up"),
         GoalOption(id: "weight", title: "Lose weight", why: "About a pound a week, keeping your strength.", kind: .body,
@@ -61,6 +64,7 @@ struct GoalOption: Identifiable, Sendable {
         case "squat": "Back squat max"
         case "bench": "Bench press max"
         case "deadlift": "Deadlift max"
+        case "press": "Overhead press max"
         case "pullups": "Pull-ups in a row"
         case "5k": "5K time"
         case "10k": "10K time"
@@ -90,6 +94,7 @@ struct GoalOption: Identifiable, Sendable {
         case "squat": "Squat \(number)"
         case "bench": "Bench \(number)"
         case "deadlift": "Deadlift \(number)"
+        case "press": "Press \(number)"
         case "pullups": "\(number) pull-ups"
         case "5k", "10k", "half", "marathon": "\(id == "half" ? "Half" : id == "marathon" ? "Marathon" : id.uppercased()) in \(Running.clock(target))"
         default: "\(number) push-ups"
