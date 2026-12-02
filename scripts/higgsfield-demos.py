@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""FIT-447: ship the first batch of Higgsfield form demos (scripts/demos/higgsfield-batch-1.json) on our own site.
+"""FIT-447: ship the Higgsfield form demos on our own site: the first batch (scripts/demos/higgsfield-batch-1.json)
+and the clips made one at a time after it (scripts/demos/higgsfield-later.json, TKL-1207).
 
   python3 scripts/higgsfield-demos.py --workdir ~/demos                      # download once + encode, nothing uploaded
   python3 scripts/higgsfield-demos.py --workdir ~/demos --bucket <cards bucket> --upload
@@ -19,7 +20,7 @@ Look at every contact sheet before --upload: a clip that teaches bad form is wor
 import argparse, json, os, shutil, ssl, subprocess, sys, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BATCH = os.path.join(ROOT, 'scripts/demos/higgsfield-batch-1.json')
+BATCHES = [os.path.join(ROOT, 'scripts/demos', name) for name in ('higgsfield-batch-1.json', 'higgsfield-later.json')]
 LISTED = os.path.join(ROOT, 'Resources/Seed/exercise-demos.json')
 PROGRAMS = os.path.join(ROOT, 'Resources/Seed/exercise-videos.json')
 ENCODE = os.path.join(ROOT, '.claude/skills/exercise-demo/scripts/encode.py')
@@ -98,7 +99,7 @@ def main():
     p.add_argument('--coverage', action='store_true', help='print program exercises with no clip, and stop')
     a = p.parse_args()
 
-    demos = json.load(open(BATCH))['demos']
+    demos = [d for path in BATCHES for d in json.load(open(path))['demos']]
     if a.coverage:
         print('\n'.join(coverage(demos)))
         return

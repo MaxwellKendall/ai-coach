@@ -51,6 +51,30 @@ final class DemoClipScreenshotUITests: XCTestCase {
         save("workout-back-squat.png")
     }
 
+    /// TKL-1207: Dumbbell Bench Press on the session list opens a how-to sheet that plays its own clip.
+    @MainActor func testDumbbellBenchPressDemoInHowTo() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-uiTesting", "YES", "-role", "client", "-sessionLift", "dumbbell-bench-press",
+                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let tile = app.buttons["How to do Dumbbell Bench Press"].firstMatch
+        for _ in 0..<4 where !tile.waitForExistence(timeout: 8) { app.swipeUp() }
+        if !tile.exists { save("today-dumbbell-bench-missing.png") }
+        XCTAssertTrue(tile.exists, "No Dumbbell Bench Press demo tile on the session list")
+        XCTAssertTrue(tile.isHittable)
+        sleep(2)
+        save("session-dumbbell-bench-press.png")
+        tile.tap()
+        let sheetClip = app.descendants(matching: .any).matching(identifier: "howto.page").firstMatch
+            .descendants(matching: .any).matching(clip).firstMatch
+        XCTAssertTrue(sheetClip.waitForExistence(timeout: 20), "The how-to sheet shows no demo clip")
+        app.navigationBars.firstMatch.swipeUp()
+        for _ in 0..<3 where !sheetClip.isHittable { app.swipeUp() }
+        sleep(4) // the clip downloads into the cache and starts looping
+        save("howto-dumbbell-bench-press.png")
+    }
+
     @MainActor private func save(_ name: String) {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
