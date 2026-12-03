@@ -115,9 +115,9 @@ final class LiveActivityUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-widgets", "minimal", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        XCTAssertTrue(app.otherElements["minimal-gallery"].waitForExistence(timeout: 30), "No minimal island gallery")
         for name in ["Lifting", "Resting", "Rest over", "Done"] {
-            XCTAssertTrue(app.descendants(matching: .any)["minimal-\(name)"].exists, "No minimal face for \(name)")
+            XCTAssertTrue(app.descendants(matching: .any)["minimal-\(name)"].waitForExistence(timeout: 30),
+                          "No minimal face for \(name)")
         }
         sleep(1)
         save("live-minimal")

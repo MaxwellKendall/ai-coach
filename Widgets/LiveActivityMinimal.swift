@@ -30,12 +30,46 @@ struct LiveActivityMinimal: View {
         case .restOver:
             Image(systemName: "bell.fill").font(.caption2.weight(.bold)).foregroundStyle(tint)
         case .progress(let value):
-            ProgressView(value: value).progressViewStyle(.circular).tint(tint)
+            Ring(value: value, tint: tint)
         case .done:
-            ProgressView(value: 1).progressViewStyle(.circular).tint(tint)
+            Ring(value: 1, tint: tint)
         }
     }
 }
+
+/// A determinate circular progress view. A Live Activity draws it as a ring. An app draws the same view as a spinner,
+/// so the app build (only the Debug gallery uses this file there) draws a ring of the same size and tint in its place.
+private struct Ring: View {
+    let value: Double
+    let tint: Color
+
+    var body: some View {
+        #if WIDGET_EXTENSION
+        ProgressView(value: value).progressViewStyle(.circular).tint(tint)
+        #else
+        GalleryRing(fraction: value, tint: tint, size: 20)
+        #endif
+    }
+}
+
+#if !WIDGET_EXTENSION
+/// The app build's stand-in for the system's circular progress ring (see Ring).
+private struct GalleryRing: View {
+    let fraction: Double
+    let tint: Color
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(tint.opacity(0.3), lineWidth: size * 0.14)
+            Circle().trim(from: 0, to: max(0, min(1, fraction)))
+                .stroke(tint, style: StrokeStyle(lineWidth: size * 0.14, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
+    }
+}
+#endif
 
 /// The rest as a ring that drains in the plate color, its seconds inside.
 struct RestRing: View {
@@ -46,6 +80,7 @@ struct RestRing: View {
     var digits = true
 
     var body: some View {
+        #if WIDGET_EXTENSION
         ProgressView(timerInterval: starts...ends, countsDown: true) { EmptyView() } currentValueLabel: {
             if digits {
                 Text(timerInterval: starts...ends, countsDown: true, showsHours: false)
@@ -53,6 +88,11 @@ struct RestRing: View {
             }
         }
         .progressViewStyle(.circular).tint(tint).frame(width: size, height: size)
+        #else
+        // The app build (the Debug gallery) draws the time left at this moment, see Ring.
+        let total = max(ends.timeIntervalSince(starts), 1)
+        GalleryRing(fraction: ends.timeIntervalSinceNow / total, tint: tint, size: size)
+        #endif
     }
 }
 

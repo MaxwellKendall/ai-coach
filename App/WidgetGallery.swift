@@ -84,6 +84,8 @@ struct MinimalIslandGallery: View {
                             .frame(width: 37, height: 37)
                             .background(.black, in: .circle)
                             .environment(\.colorScheme, .dark)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(name), minimal island")
                             .accessibilityIdentifier("minimal-\(name)")
                     }
                     .frame(maxWidth: .infinity)
@@ -94,7 +96,6 @@ struct MinimalIslandGallery: View {
         .padding(.horizontal, 24).padding(.top, 24)
         .background(LinearGradient(colors: [Color(red: 0.81, green: 0.85, blue: 0.9), Color(red: 0.56, green: 0.64, blue: 0.76)],
                                    startPoint: .top, endPoint: .bottom).ignoresSafeArea())
-        .accessibilityIdentifier("minimal-gallery")
     }
 }
 #endif
