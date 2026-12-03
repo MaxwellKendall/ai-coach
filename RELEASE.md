@@ -30,7 +30,7 @@ The upload's `--content-type video/mp4` sets the S3 object metadata used to serv
 
 ## What the command does
 
-From a clean `main`, with the unit tests green:
+From a clean `main`, with the unit tests green and `infra/` installed (`npm ci --prefix infra` in a new worktree, TKL-1222: the invite and review-account steps run `tsx` from `infra/node_modules`):
 
 1. Bumps `CURRENT_PROJECT_VERSION` in `project.yml` and commits it.
 2. Archives with `xcodebuild` and uploads with `-exportArchive` (`destination` `upload`), both with `-allowProvisioningUpdates` only: Xcode signs with the Apple ID signed in on this Mac (Xcode › Settings › Accounts, team `7GZKY29XJH`). The API key has no cloud-signing access, so it is used only for the App Store Connect API calls (processing poll, listing, subscriptions). As soon as the upload succeeds it lands the bump on `origin/main` (TKL-774), before polling, so a processing error or timeout cannot leave `main` behind the used build number: pushes `release/build-N`, opens a PR and squash-merges it, and moves a clean HEAD to the merged `main`. Then it polls until that build is processed. If landing fails the upload stands, the run keeps going, and it ends with exit 1 and the exact commands to land the bump by hand; land it before the next release, or that one fails at upload with "bundle version must be higher".

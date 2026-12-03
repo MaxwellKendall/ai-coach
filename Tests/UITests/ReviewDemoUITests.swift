@@ -178,22 +178,36 @@ final class ReviewDemoUITests: XCTestCase {
             return
         }
         var taps = 0
-        while app.buttons["Check off as done"].firstMatch.exists && taps < 8 {
+        while taps < 8 {
             let box = app.buttons["Check off as done"].firstMatch
-            // The circle is a plain button. XCTest often reports it as not hittable even when it is on screen.
+            guard box.exists else { break }
+            if !box.isHittable && taps > 0 {
+                // TKL-1222: once one lift is checked, the Save workout bar sits over the bottom of the list. A lift
+                // under it isn't hittable, and a tap at its centre lands on Save workout instead: the feel sheet
+                // opens over Today and Save is gone from the screen. Scroll it up once; if it's still covered, the
+                // lifts checked so far are enough to save.
+                app.scrollViews.firstMatch.swipeUp(velocity: .slow)
+                hold(0.5)
+                if !box.isHittable { break }
+            }
+            // The first circle is at the top of the list, never under the bar. XCTest sometimes reports it as not
+            // hittable even when it is on screen, so it's tapped at its centre.
             if box.isHittable { box.tap() }
             else { box.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
             taps += 1
             hold(0.45)
         }
-        let identified = app.buttons["today.save"]
-        let labeled = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Save workout'")).firstMatch
-        let save = identified.waitForExistence(timeout: 8) ? identified : labeled
-        XCTAssertTrue(save.exists, "Checking a lift off did not offer Save workout")
-        hold(1)
-        if save.isHittable { save.tap() }
-        else { save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         let skip = app.buttons["Skip"]
+        // A stray tap may already have opened the feel sheet from the Save bar: then it's the next step either way.
+        if !skip.exists {
+            let identified = app.buttons["today.save"]
+            let labeled = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Save workout'")).firstMatch
+            let save = identified.waitForExistence(timeout: 8) ? identified : labeled
+            XCTAssertTrue(save.exists, "Checking a lift off did not offer Save workout. \(failureOnScreen(app))")
+            hold(1)
+            if save.isHittable { save.tap() }
+            else { save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        }
         if skip.waitForExistence(timeout: 6) {
             hold(0.8)
             skip.tap()
