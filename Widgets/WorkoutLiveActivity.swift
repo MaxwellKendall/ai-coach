@@ -74,29 +74,13 @@ struct WorkoutLiveActivity: Widget {
                         .lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(tint)
                 }
             } minimal: {
-                switch phase {
-                case .resting(let starts, let ends):
-                    RestRing(starts: starts, ends: ends, tint: tint, size: 22, digits: false)
-                case .restOver:
-                    Image(systemName: "bell.fill").font(.caption2.weight(.bold)).foregroundStyle(tint)
-                default:
-                    ProgressView(value: state.progress).progressViewStyle(.circular).tint(tint)
-                }
+                LiveActivityMinimal(face: .init(phase, progress: state.progress), tint: tint)
             }
             .keylineTint(tint)
         }
     }
 
-    /// The app's plate colors (Plate.mark in App/Theme.swift), each light and dark.
-    private func tint(_ plate: String) -> Color {
-        let (light, dark): (UInt32, UInt32) = switch plate {
-        case "red": (0xd21f2f, 0xff5a62)
-        case "yellow": (0x7a5f00, 0xffd21f)
-        case "green": (0x0f7d43, 0x2fc774)
-        default: (0x1747d6, 0x5f86ff)
-        }
-        return Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
-    }
+    private func tint(_ plate: String) -> Color { LiveActivityTint.color(plate) }
 }
 
 /// The lift large, then where it sits in the session.
@@ -194,25 +178,6 @@ private struct Hero: View {
     }
 }
 
-/// The rest as a ring that drains in the plate color, its seconds inside.
-private struct RestRing: View {
-    let starts: Date
-    let ends: Date
-    let tint: Color
-    let size: CGFloat
-    var digits = true
-
-    var body: some View {
-        ProgressView(timerInterval: starts...ends, countsDown: true) { EmptyView() } currentValueLabel: {
-            if digits {
-                Text(timerInterval: starts...ends, countsDown: true, showsHours: false)
-                    .font(.system(size: 11, weight: .bold)).monospacedDigit()
-            }
-        }
-        .progressViewStyle(.circular).tint(tint).frame(width: size, height: size)
-    }
-}
-
 /// A dot per set of the lift, filled as they're done.
 private struct SetDots: View {
     let done: Int
@@ -251,11 +216,5 @@ private struct LockScreen: View {
             }
             Hero(state: state, phase: phase, tint: tint, tight: true)
         }
-    }
-}
-
-private extension UIColor {
-    convenience init(hex: UInt32) {
-        self.init(red: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1)
     }
 }

@@ -37,4 +37,15 @@ struct LiveActivityTests {
         #expect(state.next == "Next: Squat 170×5")
         #expect(state.setsDone == 1 && state.sets == 3)
     }
+
+    /// TKL-1023: the island's minimal view (the detached circle beside another app's activity) shows the set progress
+    /// while lifting, the draining rest ring while resting, a bell once the rest is over, and a full ring when done.
+    @Test func minimalFaceFollowsThePhase() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let ends = start.addingTimeInterval(90)
+        #expect(LiveActivityMinimal.Face(.lifting, progress: 0.4) == .progress(0.4))
+        #expect(LiveActivityMinimal.Face(.resting(starts: start, ends: ends), progress: 0.4) == .rest(starts: start, ends: ends))
+        #expect(LiveActivityMinimal.Face(.restOver, progress: 0.4) == .restOver)
+        #expect(LiveActivityMinimal.Face(.done, progress: 0.4) == .done)
+    }
 }

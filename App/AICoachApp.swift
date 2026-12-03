@@ -51,7 +51,8 @@ struct AICoachApp: App {
             PaywallView(plan: plan)
         } else if let state = UserDefaults.standard.string(forKey: "widgets") {
             // `-widgets workout` (rest, done, setup, nodata): the today widget's families in that state (TKL-802).
-            WidgetGallery(state: state)
+            // `-widgets minimal`: the Live Activity's minimal island in each phase (TKL-1023).
+            if state == "minimal" { MinimalIslandGallery() } else { WidgetGallery(state: state) }
         } else if UserDefaults.standard.bool(forKey: "haptics") {
             HapticGallery()
         } else {

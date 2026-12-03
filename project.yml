@@ -33,6 +33,8 @@ targetTemplates:
       - Resources
       # TKL-802: the widget's views, for the Debug widget gallery (-widgets) that screenshots each family and state.
       - Widgets/TodayWidgetViews.swift
+      # TKL-1023: the island's minimal view, for the same gallery (-widgets minimal).
+      - Widgets/LiveActivityMinimal.swift
     # FIT-185: GPS keeps recording a run with the phone locked. The other keys are generated (GENERATE_INFOPLIST_FILE).
     info:
       path: App/Info.plist
