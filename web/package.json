@@ -8,6 +8,7 @@
     "dev": "vite",
     "prebuild": "npm run catalog",
     "build": "tsc --noEmit && vite build && node -e \"for (const f of ['config.json','session.json']) require('fs').rmSync('dist/'+f,{force:true})\"",
+    "pretest": "npm run catalog",
     "test": "vitest run"
   },
   "dependencies": {
