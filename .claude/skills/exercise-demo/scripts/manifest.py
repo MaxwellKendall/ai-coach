@@ -143,10 +143,17 @@ def status(args):
 
 
 def export(args):
+    """Add this batch's approved slugs to the app's list, keeping the slugs earlier batches shipped.
+
+    A workdir holds only its own batch, so writing just those slugs would take every earlier batch's clips
+    out of the app while they are still live in the bucket.
+    """
     demos = json.load(open(args.out))
-    approved = sorted(s for s, d in demos.items() if d['status'] == 'approved')
-    json.dump(approved, open(args.app, 'w'), indent=2)
-    print(f'{len(approved)} approved -> {args.app}')
+    approved = {s for s, d in demos.items() if d['status'] == 'approved'}
+    shipped = set(json.load(open(args.app))) if os.path.exists(args.app) else set()
+    merged = sorted(shipped | approved)
+    json.dump(merged, open(args.app, 'w'), indent=2)
+    print(f'{len(approved)} approved, {len(merged) - len(shipped)} new -> {args.app} ({len(merged)} slugs)')
 
 
 def main():

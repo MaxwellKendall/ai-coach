@@ -31,7 +31,7 @@ struct ExercisePhotosTests {
     /// them offline before the clip (or any photo) was ever loaded. Exercises without a clip ship none.
     @Test func demoExercisesShipTheirPhotos() throws {
         let withPhotos = ExerciseDemos.bundled.filter { !ExercisePhotos.urls($0).isEmpty }
-        #expect(withPhotos.count >= 27)
+        #expect(withPhotos.count >= 44)
         for slug in withPhotos {
             let local = ExercisePhotos.local(slug)
             #expect(local.count == ExercisePhotos.urls(slug).count, "\(slug)")
@@ -42,6 +42,14 @@ struct ExercisePhotosTests {
         }
         #expect(ExercisePhotos.local("air-bike").isEmpty)
         #expect(ExercisePhotos.local("not-an-exercise").isEmpty)
+    }
+
+    /// TKL-1251: every exercise the designer can program has a demo clip. The YouTube links are that set (one per
+    /// programmable exercise, FIT-319), so a new programmable exercise without a clip fails here rather than falling
+    /// back to photos on the how-to sheet.
+    @Test func programExercisesHaveDemos() {
+        #expect(ExerciseVideos.bundled.keys.filter { !ExerciseDemos.bundled.contains($0) }.isEmpty)
+        #expect(programExercises.filter { !ExerciseDemos.bundled.contains($0) }.isEmpty)
     }
 
     /// FIT-319: every program exercise has a YouTube demo, and every link is a YouTube video of a catalog exercise.
