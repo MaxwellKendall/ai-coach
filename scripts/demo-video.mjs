@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { loadSecrets } from "./load-env.mjs";
 import { redact } from "./release-lib.mjs";
 import { statusBarOverride } from "./paywall-shots-lib.mjs";
-import { demoSimulatorPlan, restoreOnStop, reviewDemoXcodeArgs, startRecorder } from "./demo-video-lib.mjs";
+import { demoSimulatorPlan, demoVideoLockCommand, restoreOnStop, reviewDemoXcodeArgs, startRecorder } from "./demo-video-lib.mjs";
 import { xcodeCommand } from "./xcode-run.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -32,6 +32,18 @@ const outPath = resolve(outDir, "demo.mp4");
 const shownPath = resolve(outDir, "screens-shown.txt");
 // Until the demo covers every screen (FIT-459, FIT-460), a gap is reported but doesn't fail the run or the release.
 const requireCoverage = process.argv.includes("--require-coverage");
+
+// TKL-1246: hold one Xcode lock from the build through the recording, so another checkout's ReviewDemo build can't
+// swap the shared DerivedData products in between. Runs before anything is written, so the outer process has
+// nothing to restore.
+const relaunch = demoVideoLockCommand({ script: fileURLToPath(import.meta.url), argv: process.argv.slice(2) });
+if (relaunch) {
+  const child = spawn(relaunch.command, relaunch.args, { cwd: root, env: process.env, stdio: "inherit" });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+  child.on("error", (error) => { console.error(`Could not take the Xcode lock: ${error.message}`); process.exit(1); });
+  child.on("close", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  await new Promise(() => {});
+}
 
 loadSecrets(root); // the repo .env, then ~/dev/.secrets.env, so a worktree without a .env still has the logins (TKL-1003)
 const clientEmail = process.env.DEMO_CLIENT_EMAIL || "";

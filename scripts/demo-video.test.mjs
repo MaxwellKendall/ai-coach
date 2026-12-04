@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -124,4 +124,61 @@ test("release passes --disposable to the demo video only in a dry run without DE
   assert.deepEqual(demoVideoArgs({ dryRun: false, env: {} }), ["scripts/demo-video.mjs"]);
   const release = readFileSync(fileURLToPath(new URL("./release.mjs", import.meta.url)), "utf8");
   assert.match(release, /run\("node", demoVideoArgs\(\{ dryRun, env: process\.env \}\)\)/);
+});
+
+// TKL-1246 verify round 1: the build and the test that consumes its products run under one Xcode lock, so another
+// checkout's ReviewDemo build can't replace the shared DerivedData products between them.
+test("demo-video re-runs itself under one Xcode lock unless it already holds it", async () => {
+  const { demoVideoLockCommand } = await import("./demo-video-lib.mjs");
+  const env = { FACTORY_XCODE_LOCK_BIN: "/fake/xcode-lock.js" };
+  const exists = (p) => p === "/fake/xcode-lock.js";
+  const plan = demoVideoLockCommand({ script: "/repo/scripts/demo-video.mjs", argv: ["--disposable"], env, exists });
+  assert.equal(plan.command, process.execPath);
+  assert.deepEqual(plan.args, [
+    "/fake/xcode-lock.js", "--holder", "demo-video", "--exec",
+    process.execPath, "/repo/scripts/demo-video.mjs", "--disposable",
+  ]);
+  assert.equal(demoVideoLockCommand({ script: "x", argv: [], env: { ...env, FACTORY_XCODE_LOCK_TOKEN: "t" }, exists }), null);
+  assert.equal(demoVideoLockCommand({ script: "x", argv: [], env: { ...env, XCODE_LOCK_BYPASS: "1" }, exists }), null);
+  assert.equal(demoVideoLockCommand({ script: "x", argv: [], env, exists: () => false }), null);
+});
+
+const realLockBin = join(process.env.HOME ?? "", "dev/factory/bin/xcode-lock.js");
+test("another checkout's build waits until the demo's build and test have both run", { skip: !existsSync(realLockBin) && "factory xcode-lock.js not installed" }, async () => {
+  const { demoVideoLockCommand } = await import("./demo-video-lib.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "demo-lock-"));
+  const log = join(dir, "log");
+  const fakeXcode = join(dir, "xcodebuild");
+  writeFileSync(fakeXcode, `#!/bin/sh\necho "$TAG $1" >> ${JSON.stringify(log)}\n`);
+  chmodSync(fakeXcode, 0o755);
+  const gate = join(dir, "built");
+  // Stands in for demo-video.mjs: build, a gap (simulator reset, recorder start), then the consuming test.
+  const session = join(dir, "session.mjs");
+  writeFileSync(session, `
+    import { spawnSync } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    import { xcodeCommand } from ${JSON.stringify(fileURLToPath(new URL("./xcode-run.mjs", import.meta.url)))};
+    const xc = (action) => { const r = xcodeCommand([action]); spawnSync(r.command, r.args, { stdio: "inherit", env: { ...process.env, TAG: "demo" } }); };
+    xc("build-for-testing");
+    writeFileSync(${JSON.stringify(gate)}, "");
+    await new Promise((r) => setTimeout(r, 1500));
+    xc("test-without-building");
+  `);
+  const env = { ...process.env, FACTORY_XCODE_LOCK: join(dir, "xcode.lock"), FACTORY_XCODEBUILD_BIN: fakeXcode, FACTORY_XCODE_LOCK_BIN: realLockBin };
+  delete env.FACTORY_XCODE_LOCK_TOKEN;
+  delete env.XCODE_LOCK_BYPASS;
+  const plan = demoVideoLockCommand({ script: session, argv: [], env });
+  assert.ok(plan, "demo-video must take the lock itself");
+  const close = (child) => new Promise((r) => child.on("close", r));
+  const demo = spawn(plan.command, plan.args, { env, stdio: "inherit" });
+  while (!existsSync(gate)) await new Promise((r) => setTimeout(r, 50));
+  const other = spawn(process.execPath, [realLockBin, "build"], { env: { ...env, TAG: "other" }, stdio: "inherit" });
+  const [demoCode, otherCode] = await Promise.all([close(demo), close(other)]);
+  try {
+    assert.equal(demoCode, 0);
+    assert.equal(otherCode, 0);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["demo build-for-testing", "demo test-without-building", "other build"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

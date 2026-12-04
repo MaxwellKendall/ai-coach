@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { xcodeCommand } from "./xcode-run.mjs";
 
 // TKL-908: run `restore` however the process ends. "exit" alone misses a signal: the factory stops a run at its
 // timeout with SIGTERM, and before this the demo logins stayed compiled into Tests/UITests/Secrets.swift.
@@ -93,4 +95,16 @@ export function demoSimulatorPlan(deviceList, { wanted, disposable = false, labe
 // The demo-video command release.mjs runs: a dry run records on a disposable simulator unless DEMO_SIMULATOR is set.
 export function demoVideoArgs({ dryRun, env = process.env }) {
   return ["scripts/demo-video.mjs", ...(dryRun && !env.DEMO_SIMULATOR ? ["--disposable"] : [])];
+}
+
+// TKL-1246: xcode-lock.js locks each xcodebuild on its own, and every checkout's ReviewDemo build writes the same
+// products in the shared DerivedData. Between our build-for-testing and test-without-building, another checkout's
+// build could replace the app and test runner we are about to record. So demo-video.mjs re-runs itself under one
+// lock (`xcode-lock.js --exec`); its xcodebuilds inherit the lock token and re-enter it. Null when it already holds
+// the lock, the lock is bypassed, or the helper isn't installed.
+export function demoVideoLockCommand({ script, argv = [], env = process.env, exists = existsSync }) {
+  if (env.FACTORY_XCODE_LOCK_TOKEN) return null;
+  const { command, args, locked } = xcodeCommand([], { env, exists });
+  if (!locked) return null;
+  return { command, args: [...args, "--holder", "demo-video", "--exec", process.execPath, script, ...argv] };
 }
