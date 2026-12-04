@@ -1,4 +1,4 @@
-// FIT-431: record the review path on the iPhone 17 Pro simulator.
+// FIT-431: record the review path on the iPhone 17 Pro simulator (a disposable copy with --disposable, TKL-1246).
 // Credentials are the standing test logins (CLAUDE.md, Test credentials), compiled into the UI test for that one
 // build, and the stub is restored after.
 // Output is redacted. The compressed file is build/review/demo.mp4.
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { loadSecrets } from "./load-env.mjs";
 import { redact } from "./release-lib.mjs";
 import { statusBarOverride } from "./paywall-shots-lib.mjs";
-import { restoreOnStop, startRecorder } from "./demo-video-lib.mjs";
+import { demoSimulatorPlan, demoVideoLockCommand, restoreOnStop, reviewDemoXcodeArgs, startRecorder } from "./demo-video-lib.mjs";
 import { xcodeCommand } from "./xcode-run.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -33,6 +33,18 @@ const shownPath = resolve(outDir, "screens-shown.txt");
 // Until the demo covers every screen (FIT-459, FIT-460), a gap is reported but doesn't fail the run or the release.
 const requireCoverage = process.argv.includes("--require-coverage");
 
+// TKL-1246: hold one Xcode lock from the build through the recording, so another checkout's ReviewDemo build can't
+// swap the shared DerivedData products in between. Runs before anything is written, so the outer process has
+// nothing to restore.
+const relaunch = demoVideoLockCommand({ script: fileURLToPath(import.meta.url), argv: process.argv.slice(2) });
+if (relaunch) {
+  const child = spawn(relaunch.command, relaunch.args, { cwd: root, env: process.env, stdio: "inherit" });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+  child.on("error", (error) => { console.error(`Could not take the Xcode lock: ${error.message}`); process.exit(1); });
+  child.on("close", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  await new Promise(() => {});
+}
+
 loadSecrets(root); // the repo .env, then ~/dev/.secrets.env, so a worktree without a .env still has the logins (TKL-1003)
 const clientEmail = process.env.DEMO_CLIENT_EMAIL || "";
 const coachEmail = process.env.DEMO_COACH_EMAIL || "";
@@ -45,8 +57,17 @@ const hidden = [password, Buffer.from(password, "utf8").toString("base64")];
 
 let keyboardWas;
 let recorder;
+let disposableUdid;
+let activeChild;
 function restore() {
   recorder?.interrupt();
+  // A stopped run takes its xcodebuild (and the Xcode lock it holds) down with it (TKL-1246).
+  if (activeChild && activeChild.exitCode === null && activeChild.signalCode === null) activeChild.kill("SIGTERM");
+  if (disposableUdid) {
+    spawnSync("xcrun", ["simctl", "shutdown", disposableUdid]);
+    spawnSync("xcrun", ["simctl", "delete", disposableUdid]);
+    disposableUdid = undefined;
+  }
   writeFileSync(secretsPath, stub);
   if (keyboardWas !== undefined) {
     spawnSync("defaults", ["write", "com.apple.iphonesimulator", "ConnectHardwareKeyboard", "-bool", keyboardWas]);
@@ -74,6 +95,7 @@ function run(command, args) {
   const resolved = command === "xcodebuild" ? xcodeCommand(args) : { command, args };
   return new Promise((resolvePromise, reject) => {
     const child = spawn(resolved.command, resolved.args, { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    activeChild = child;
     let out = "";
     let err = "";
     const take = (pending, chunk, write) => {
@@ -99,30 +121,22 @@ function b64(value) {
 }
 
 const deviceList = JSON.parse(exec("xcrun", ["simctl", "list", "devices", "available", "-j"]));
-let udid;
-let deviceName;
 // DEMO_SIMULATOR (a name or UDID) records on a simulator of its own, so another run's tests can't take the screen.
-const wanted = process.env.DEMO_SIMULATOR;
-if (wanted) {
-  for (const devices of Object.values(deviceList.devices)) {
-    const found = devices.find((item) => (item.udid === wanted || item.name === wanted) && item.isAvailable);
-    if (found) { udid = found.udid; deviceName = found.name; break; }
-  }
-  if (!udid) {
-    console.error(`DEMO_SIMULATOR ${wanted} is not an available simulator.`);
-    process.exit(1);
-  }
-}
-for (const preferred of ["iPhone 17 Pro", "iPhone 17 Pro Max"]) {
-  if (udid) break;
-  for (const devices of Object.values(deviceList.devices)) {
-    const found = devices.find((item) => item.name === preferred && item.isAvailable);
-    if (found) { udid = found.udid; deviceName = found.name; break; }
-  }
-}
-if (!udid) {
-  console.error("No iPhone 17 Pro simulator is available.");
+// --disposable (release --dry-run, TKL-1246) creates a new simulator for this run and deletes it afterwards, so the
+// shared iPhone 17 Pro's app and keychain are never reset.
+let plan;
+try {
+  plan = demoSimulatorPlan(deviceList, { wanted: process.env.DEMO_SIMULATOR, disposable: process.argv.includes("--disposable") });
+} catch (error) {
+  console.error(error.message);
   process.exit(1);
+}
+const deviceName = plan.name;
+let udid = plan.udid;
+if (plan.kind === "disposable") {
+  udid = exec("xcrun", ["simctl", "create", plan.name, plan.deviceType, plan.runtime]).trim();
+  disposableUdid = udid;
+  console.log(`Created disposable simulator ${plan.name} (${udid}); it is deleted when the run ends.`);
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -155,7 +169,7 @@ exec("xcrun", ["simctl", "uninstall", udid, "com.maxwellkendall.aicoach"], { all
 exec("xcrun", statusBarOverride(udid), { allowFailure: true });
 
 const destination = `platform=iOS Simulator,id=${udid}`;
-if (await run("xcodebuild", ["build-for-testing", "-scheme", "ReviewDemo", "-configuration", "Release", "-destination", destination, "-derivedDataPath", "build/dd", "-quiet"]) !== 0) {
+if (await run("xcodebuild", reviewDemoXcodeArgs("build-for-testing", destination)) !== 0) {
   console.error("ReviewDemo failed to build.");
   process.exit(1);
 }
@@ -166,12 +180,7 @@ recorder = startRecorder("xcrun", ["simctl", "io", udid, "recordVideo", "--codec
 let testCode;
 try {
   await recorder.waitForStart();
-  testCode = await run("xcodebuild", [
-    "test-without-building", "-scheme", "ReviewDemo", "-configuration", "Release",
-    "-destination", destination, "-derivedDataPath", "build/dd",
-    "-parallel-testing-worker-count", "1",
-    "-only-testing:AICoachUITests/ReviewDemoUITests/testReviewPath",
-  ]);
+  testCode = await run("xcodebuild", reviewDemoXcodeArgs("test-without-building", destination));
   if (testCode !== 0) console.error("The review demo UI test failed.");
   await recorder.stop();
   recorder = undefined;

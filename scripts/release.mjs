@@ -11,6 +11,7 @@ import { loadSecrets } from "./load-env.mjs";
 import { sendToReview } from "./review-submission.mjs";
 import { syncListing, writeSubscriptions } from "./store-writes.mjs";
 import { xcodeCommand } from "./xcode-run.mjs";
+import { demoVideoArgs } from "./demo-video-lib.mjs";
 import {
   archiveArgs,
   findProcessedBuild,
@@ -313,7 +314,7 @@ try {
 
 console.log("\nDemo video.");
 const secretsStub = readFileSync("Tests/UITests/Secrets.swift", "utf8");
-const video = await run("node", ["scripts/demo-video.mjs"]);
+const video = await run("node", demoVideoArgs({ dryRun, env: process.env }));
 writeFileSync("Tests/UITests/Secrets.swift", secretsStub);
 if (video !== 0) fail("The review demo UI test failed. build/review/demo.mp4 is still produced when the recording finished.");
 console.log(videoHostingNote());
