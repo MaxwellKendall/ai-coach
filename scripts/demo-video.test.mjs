@@ -144,41 +144,114 @@ test("demo-video re-runs itself under one Xcode lock unless it already holds it"
 });
 
 const realLockBin = join(process.env.HOME ?? "", "dev/factory/bin/xcode-lock.js");
-test("another checkout's build waits until the demo's build and test have both run", { skip: !existsSync(realLockBin) && "factory xcode-lock.js not installed" }, async () => {
+
+// TKL-1256: wait for `file` to appear, but fail at once if `child` exits first, and fail by `timeoutMs` at the latest,
+// so a helper that never launches the demo fails the suite with a reason instead of hanging it.
+async function waitForMarker(file, child, { timeoutMs = 20_000, what = "marker" } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let exited = null;
+  const onExit = (code, signal) => { exited = { code, signal }; };
+  if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
+  child.once("exit", onExit);
+  try {
+    while (!existsSync(file)) {
+      if (exited) throw new Error(`the process exited (code ${exited.code}, signal ${exited.signal}) before writing the ${what} ${file}`);
+      if (Date.now() > deadline) throw new Error(`no ${what} ${file} after ${timeoutMs} ms`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  } finally {
+    child.off("exit", onExit);
+  }
+}
+
+const closed = (child) => new Promise((r) => {
+  if (child.exitCode !== null || child.signalCode !== null) r(child.exitCode);
+  else child.once("close", r);
+});
+
+// Runs demo-video's lock plan with a fake xcodebuild, then a second checkout's build while the demo sits between its
+// build and its test. Returns the order the fake xcodebuild ran in. The fixture and any child left running are always
+// cleaned up; `onDir` sees the fixture directory so a test can check that.
+async function overlappingBuilds({ lockBin, timeoutMs = 20_000, onDir = () => {} }) {
   const { demoVideoLockCommand } = await import("./demo-video-lib.mjs");
   const dir = mkdtempSync(join(tmpdir(), "demo-lock-"));
-  const log = join(dir, "log");
-  const fakeXcode = join(dir, "xcodebuild");
-  writeFileSync(fakeXcode, `#!/bin/sh\necho "$TAG $1" >> ${JSON.stringify(log)}\n`);
-  chmodSync(fakeXcode, 0o755);
-  const gate = join(dir, "built");
-  // Stands in for demo-video.mjs: build, a gap (simulator reset, recorder start), then the consuming test.
-  const session = join(dir, "session.mjs");
-  writeFileSync(session, `
-    import { spawnSync } from "node:child_process";
-    import { writeFileSync } from "node:fs";
-    import { xcodeCommand } from ${JSON.stringify(fileURLToPath(new URL("./xcode-run.mjs", import.meta.url)))};
-    const xc = (action) => { const r = xcodeCommand([action]); spawnSync(r.command, r.args, { stdio: "inherit", env: { ...process.env, TAG: "demo" } }); };
-    xc("build-for-testing");
-    writeFileSync(${JSON.stringify(gate)}, "");
-    await new Promise((r) => setTimeout(r, 1500));
-    xc("test-without-building");
-  `);
-  const env = { ...process.env, FACTORY_XCODE_LOCK: join(dir, "xcode.lock"), FACTORY_XCODEBUILD_BIN: fakeXcode, FACTORY_XCODE_LOCK_BIN: realLockBin };
-  delete env.FACTORY_XCODE_LOCK_TOKEN;
-  delete env.XCODE_LOCK_BYPASS;
-  const plan = demoVideoLockCommand({ script: session, argv: [], env });
-  assert.ok(plan, "demo-video must take the lock itself");
-  const close = (child) => new Promise((r) => child.on("close", r));
-  const demo = spawn(plan.command, plan.args, { env, stdio: "inherit" });
-  while (!existsSync(gate)) await new Promise((r) => setTimeout(r, 50));
-  const other = spawn(process.execPath, [realLockBin, "build"], { env: { ...env, TAG: "other" }, stdio: "inherit" });
-  const [demoCode, otherCode] = await Promise.all([close(demo), close(other)]);
+  onDir(dir);
+  const children = [];
   try {
-    assert.equal(demoCode, 0);
-    assert.equal(otherCode, 0);
-    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["demo build-for-testing", "demo test-without-building", "other build"]);
+    const log = join(dir, "log");
+    const fakeXcode = join(dir, "xcodebuild");
+    writeFileSync(fakeXcode, `#!/bin/sh\necho "$TAG $1" >> ${JSON.stringify(log)}\n`);
+    chmodSync(fakeXcode, 0o755);
+    const gate = join(dir, "built");
+    // Stands in for demo-video.mjs: build, a gap (simulator reset, recorder start), then the consuming test.
+    const session = join(dir, "session.mjs");
+    writeFileSync(session, `
+      import { spawnSync } from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      import { xcodeCommand } from ${JSON.stringify(fileURLToPath(new URL("./xcode-run.mjs", import.meta.url)))};
+      const xc = (action) => { const r = xcodeCommand([action]); spawnSync(r.command, r.args, { stdio: "inherit", env: { ...process.env, TAG: "demo" } }); };
+      xc("build-for-testing");
+      writeFileSync(${JSON.stringify(gate)}, "");
+      await new Promise((r) => setTimeout(r, 1500));
+      xc("test-without-building");
+    `);
+    const env = { ...process.env, FACTORY_XCODE_LOCK: join(dir, "xcode.lock"), FACTORY_XCODEBUILD_BIN: fakeXcode, FACTORY_XCODE_LOCK_BIN: lockBin };
+    delete env.FACTORY_XCODE_LOCK_TOKEN;
+    delete env.XCODE_LOCK_BYPASS;
+    const plan = demoVideoLockCommand({ script: session, argv: [], env, exists: existsSync });
+    assert.ok(plan, "demo-video must take the lock itself");
+    const demo = spawn(plan.command, plan.args, { env, stdio: "inherit" });
+    children.push(demo);
+    await waitForMarker(gate, demo, { timeoutMs, what: "demo build marker" });
+    const other = spawn(process.execPath, [lockBin, "build"], { env: { ...env, TAG: "other" }, stdio: "inherit" });
+    children.push(other);
+    let timer;
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`the builds did not finish within ${timeoutMs} ms`)), timeoutMs); });
+    try {
+      const [demoCode, otherCode] = await Promise.race([Promise.all([closed(demo), closed(other)]), deadline]);
+      assert.equal(demoCode, 0);
+      assert.equal(otherCode, 0);
+    } finally {
+      clearTimeout(timer);
+    }
+    return readFileSync(log, "utf8").trim().split("\n");
   } finally {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await Promise.all(children.map(closed));
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("another checkout's build waits until the demo's build and test have both run", { skip: !existsSync(realLockBin) && "factory xcode-lock.js not installed" }, async () => {
+  assert.deepEqual(await overlappingBuilds({ lockBin: realLockBin }), ["demo build-for-testing", "demo test-without-building", "other build"]);
+});
+
+test("a lock helper that exits before the demo builds fails promptly and removes the fixture", async () => {
+  const helperDir = mkdtempSync(join(tmpdir(), "demo-lock-helper-"));
+  try {
+    const helper = join(helperDir, "xcode-lock.js");
+    writeFileSync(helper, "console.error('helper: refusing'); process.exit(3);\n");
+    let fixture;
+    const started = Date.now();
+    await assert.rejects(
+      overlappingBuilds({ lockBin: helper, timeoutMs: 15_000, onDir: (dir) => { fixture = dir; } }),
+      /exited \(code 3, signal null\) before writing the demo build marker/,
+    );
+    assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
+    assert.ok(fixture && !existsSync(fixture), `fixture left behind: ${fixture}`);
+  } finally {
+    rmSync(helperDir, { recursive: true, force: true });
+  }
+});
+
+test("the startup wait gives up at its deadline when the demo never builds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "demo-lock-wait-"));
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    await assert.rejects(waitForMarker(join(dir, "never"), child, { timeoutMs: 300 }), /no marker .* after 300 ms/);
+  } finally {
+    child.kill("SIGKILL");
+    await closed(child);
     rmSync(dir, { recursive: true, force: true });
   }
 });
