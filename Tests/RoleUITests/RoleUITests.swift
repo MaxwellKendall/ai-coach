@@ -154,6 +154,26 @@ final class RoleUITests: XCTestCase {
         shot(app, "solo-free-lifter-pro-paywall")
     }
 
+    /// TKL-1263: Coach Pro entails Lifter Pro. A Coach Pro subscriber training themselves has AI-designed weeks: You's
+    /// row says Lifter Pro rather than offering an upgrade, and opening it says which plan includes it.
+    @MainActor
+    func testCoachProIncludesLifterPro() {
+        let app = launch("solo", ["-coachPro", "YES"])
+        openYou(app)
+        let row = app.buttons["you.lifterPro"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "You has no Lifter Pro row")
+        XCTAssertTrue(row.label.contains("Lifter Pro"), "Coach Pro isn't shown as including Lifter Pro: \(row.label)")
+        for offer in ["Upgrade", "Try Free"] {
+            XCTAssertFalse(row.label.contains(offer), "Coach Pro is still offered Lifter Pro: \(row.label)")
+        }
+        shot(app, "coachpro-you-plans")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["You have Lifter Pro"].waitForExistence(timeout: 10), "The paywall still sells Lifter Pro")
+        XCTAssertTrue(app.staticTexts["Coach Pro includes Lifter Pro."].exists, "The paywall doesn't say which plan includes it")
+        XCTAssertFalse(app.buttons["paywall.buy"].exists, "Coach Pro is asked to buy Lifter Pro again")
+        shot(app, "coachpro-lifter-pro-included")
+    }
+
     /// FIT-437: a Pro lifter sees no paywall and no Plan my next week: You says Lifter Pro, and opening it says they have it.
     @MainActor
     func testSoloProSeesNoPaywall() {

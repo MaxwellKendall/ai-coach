@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { allowedRequest, day, limits, webPro } from "../lambda/aiProxy.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The table is stubbed; gifts are a stub, so only the plan records decide.
+const send = vi.fn();
+vi.mock("@aws-sdk/lib-dynamodb", async (orig) => {
+  const actual: any = await orig();
+  return { ...actual, DynamoDBDocumentClient: { from: () => ({ send }) } };
+});
+const gift = vi.fn();
+vi.mock("../lambda/gifts.ts", () => ({ giftedUntil: () => gift(), stripeConfig: async () => ({ secretKey: "sk_test_1" }) }));
+
+const { allowedRequest, day, hasPro, limits } = await import("../lambda/aiProxy.ts");
 
 /** FIT-102: what the AI proxy lets through to Claude. */
 describe("aiProxy: the request it sends on", () => {
@@ -42,20 +52,37 @@ describe("aiProxy: the request it sends on", () => {
   });
 });
 
-/** FIT-426: lifter Pro bought on the web pays for Claude, as an App Store entitlement does. */
-describe("aiProxy: Pro bought on the web", () => {
-  it("counts while Stripe still has the plan", () => {
-    for (const status of ["active", "trialing", "past_due"]) expect(webPro({ status })).toBe(true);
-    for (const status of ["canceled", "unpaid", "incomplete", "incomplete_expired"]) expect(webPro({ status })).toBe(false);
-    expect(webPro(undefined)).toBe(false);
+/**
+ * TKL-1263: who pays for Claude. Coach Pro entails Lifter Pro, so the coach plan opens AI planning as Lifter Pro
+ * does — a Coach Pro subscriber is never refused the thing the cheaper plan buys.
+ */
+describe("aiProxy: who pays for Claude", () => {
+  const plan = (sk: string) => ({ PK: "USER#sam", SK: sk, status: "active" });
+  const kept = (...sks: string[]) => send.mockImplementation(async (command: any) => {
+    const sk = command.input.Key.SK;
+    return { Item: sks.includes(sk) ? plan(sk) : undefined };
   });
 
-  it("FIT-437: counts Pro bought in the App Store too, until its period ends", () => {
-    const now = new Date("2027-01-04T12:00:00Z");
-    const appStore = { originalTransactionId: "1", productId: "com.maxwellkendall.aicoach.pro.monthly", autoRenew: true, environment: "Production", eventAt: 1 };
-    expect(webPro({ appStores: { "1": { ...appStore, status: "active", expiresAt: "2027-02-01T00:00:00Z" } } }, now)).toBe(true);
-    expect(webPro({ status: "canceled", appStores: { "1": { ...appStore, status: "trialing", expiresAt: "2027-01-10T00:00:00Z" } } }, now)).toBe(true);
-    expect(webPro({ appStores: { "1": { ...appStore, status: "active", expiresAt: "2027-01-01T00:00:00Z" } } }, now)).toBe(false);
-    expect(webPro({ appStores: { "1": { ...appStore, status: "billing_retry" } } }, now)).toBe(false);
+  beforeEach(() => {
+    send.mockReset();
+    gift.mockReset();
+    gift.mockResolvedValue(undefined);
+  });
+
+  it("takes Lifter Pro on the account", async () => {
+    kept("PROPLAN");
+    expect(await hasPro("sam", null)).toBe(true);
+  });
+
+  it("takes Coach Pro, which includes it", async () => {
+    kept("COACHPLAN");
+    expect(await hasPro("sam", null)).toBe(true);
+  });
+
+  it("refuses an account with neither plan, and takes a gift", async () => {
+    kept();
+    expect(await hasPro("sam", null)).toBe(false);
+    gift.mockResolvedValue(new Date("2027-06-01T00:00:00Z"));
+    expect(await hasPro("sam", null)).toBe(true);
   });
 });

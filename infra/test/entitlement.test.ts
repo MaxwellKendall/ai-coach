@@ -42,6 +42,10 @@ describe("entitlement: Apple's signed proof of Pro", () => {
       .toMatchObject({ pro: false });
     expect(checkEntitlement(jws({ ...transaction, bundleId: "com.maxwellkendall.liftplan" }), now, testRoot)).toMatchObject({ pro: false });
     expect(checkEntitlement(jws({ ...transaction, productId: "coins" }), now, testRoot)).toMatchObject({ pro: false });
+    // TKL-1263: Coach Pro entails Lifter Pro, so a Coach Pro transaction proves Pro to the proxy too.
+    for (const id of app.products) expect(checkEntitlement(jws({ ...transaction, productId: id }), now, testRoot)).toMatchObject({ pro: true });
+    expect(app.products).toContain("com.maxwellkendall.aicoach.coach.monthly");
+    expect(app.products).toContain("com.maxwellkendall.aicoach.pro.yearly");
   });
 
   it("refuses one not signed by the leaf: an edited payload or another key", () => {

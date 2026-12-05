@@ -30,8 +30,11 @@ export const productOf = (id: unknown) => (typeof id === "string" && Object.hasO
 
 export const app = {
   bundleId: "com.maxwellkendall.aicoach",
-  /** Lifter Pro's, which the Claude proxy's check counts (FIT-123). */
-  products: (Object.keys(PRODUCTS) as ProductId[]).filter((id) => PRODUCTS[id].kind === "pro"),
+  /**
+   * The products the Claude proxy's check counts (FIT-123). TKL-1263: either plan's, since Coach Pro entails Lifter
+   * Pro, so a Coach Pro subscriber's signed transaction proves Pro as a Lifter Pro one does.
+   */
+  products: Object.keys(PRODUCTS) as ProductId[],
 };
 
 /** The DER of the extension OIDs Apple marks its certificates with (Apple's WWDR intermediate; App Store signing leaf). */

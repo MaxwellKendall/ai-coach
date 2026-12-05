@@ -9,7 +9,8 @@ vi.mock("@aws-sdk/lib-dynamodb", async (orig) => {
 const keys = vi.fn();
 vi.mock("../lambda/gifts.ts", () => ({ stripeConfig: () => keys() }));
 
-const { checkoutParams, kindOf, onSale, planPrices, portal, portalConfiguration, recordFrom, replaces, saveSubscription, shownPlan, start } = await import("../lambda/coachPlan.ts");
+const { checkoutParams, hasEitherPlan, kindOf, onSale, planPrices, portal, portalConfiguration, recordFrom, replaces, saveSubscription, shownPlan, start } = await import("../lambda/coachPlan.ts");
+const { effective } = await import("../lambda/plan.ts");
 const { ConditionalCheckFailedException } = await import("@aws-sdk/client-dynamodb");
 const { form } = await import("../lambda/stripe.ts");
 
@@ -293,5 +294,48 @@ describe("FIT-212: each plan's portal", () => {
   it("is Stripe's default until the plan has both prices", async () => {
     vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify({ data: url.includes("prices?") ? [{ id: "price_m", lookup_key: "coach_monthly" }] : [] })));
     expect(await portalConfiguration("sk", Date.now() + 10_800_000, "coach")).toBeUndefined();
+  });
+});
+
+/**
+ * TKL-1263: Coach Pro entails Lifter Pro, so either plan's record pays for Claude (aiProxy) and opens the full
+ * connector (mcp). FIT-426/FIT-437's per-record check, which decided it before, is `effective`.
+ */
+describe("either plan on the account", () => {
+  const record = (sk: string) => ({ PK: "USER#sam", SK: sk, status: "active" });
+  const bySK = (...kept: string[]) => send.mockImplementation(async (command: any) => {
+    const sk = command.input.Key.SK;
+    return { Item: kept.includes(sk) ? record(sk) : undefined };
+  });
+
+  it("counts the coach plan as Lifter Pro, and Lifter Pro on its own", async () => {
+    bySK("COACHPLAN");
+    expect(await hasEitherPlan("sam")).toBe(true);
+    bySK("PROPLAN");
+    expect(await hasEitherPlan("sam")).toBe(true);
+    bySK("COACHPLAN", "PROPLAN");
+    expect(await hasEitherPlan("sam")).toBe(true);
+  });
+
+  it("is free with neither plan, and with a plan Stripe no longer has", async () => {
+    bySK();
+    expect(await hasEitherPlan("sam")).toBe(false);
+    send.mockImplementation(async (command: any) => ({ Item: { ...record(command.input.Key.SK), status: "canceled" } }));
+    expect(await hasEitherPlan("sam")).toBe(false);
+  });
+
+  it("FIT-426: a record counts while Stripe still has the plan", () => {
+    for (const status of ["active", "trialing", "past_due"]) expect(effective({ status } as any).has).toBe(true);
+    for (const status of ["canceled", "unpaid", "incomplete", "incomplete_expired"]) expect(effective({ status } as any).has).toBe(false);
+    expect(effective(undefined).has).toBe(false);
+  });
+
+  it("FIT-437: and when the App Store sold it, until its period ends", () => {
+    const now = new Date("2027-01-04T12:00:00Z");
+    const appStore = { originalTransactionId: "1", productId: "com.maxwellkendall.aicoach.pro.monthly", autoRenew: true, environment: "Production", eventAt: 1 };
+    expect(effective({ appStores: { "1": { ...appStore, status: "active", expiresAt: "2027-02-01T00:00:00Z" } } } as any, now).has).toBe(true);
+    expect(effective({ status: "canceled", appStores: { "1": { ...appStore, status: "trialing", expiresAt: "2027-01-10T00:00:00Z" } } } as any, now).has).toBe(true);
+    expect(effective({ appStores: { "1": { ...appStore, status: "active", expiresAt: "2027-01-01T00:00:00Z" } } } as any, now).has).toBe(false);
+    expect(effective({ appStores: { "1": { ...appStore, status: "billing_retry" } } } as any, now).has).toBe(false);
   });
 });

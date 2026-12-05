@@ -26,13 +26,18 @@ struct ClaudeProxy: ClaudeTransport {
         }
     }
 
-    /// The current Lifter Pro subscription's signed transaction, as StoreKit holds it.
+    /// The signed transaction of a subscription that pays for Claude, as StoreKit holds it: Lifter Pro's, or
+    /// (TKL-1263, which has Coach Pro entail Lifter Pro) Coach Pro's when that is the one on this Apple Account.
     static func entitlement() async -> String? {
+        var coach: String?
         for await result in Transaction.currentEntitlements {
-            if case .verified(let transaction) = result, StoreProducts.plan(of: transaction.productID) == .lifter {
-                return result.jwsRepresentation
+            guard case .verified(let transaction) = result else { continue }
+            switch StoreProducts.plan(of: transaction.productID) {
+            case .lifter?: return result.jwsRepresentation
+            case .coach?: coach = coach ?? result.jwsRepresentation
+            case nil: break
             }
         }
-        return nil
+        return coach
     }
 }
