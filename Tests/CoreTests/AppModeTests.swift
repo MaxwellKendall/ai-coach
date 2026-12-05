@@ -61,17 +61,27 @@ struct AppModeTests {
         #expect(AppMode.keepsSavedCoaching(clients: [mike], invites: 0, trains: false))
     }
 
-    /// FIT-437: Lifter Pro's paywall for a lifter on their own; Coach Pro's in coach mode; a coach's client sees neither.
+    /// FIT-437: Lifter Pro is for whoever trains themselves; Coach Pro's paywall is coach mode's; a coach's client sees
+    /// neither, since their coach plans for them. TKL-1266: a coach who also trains is training themselves, so coach
+    /// mode no longer hides Lifter Pro from them — Coach Pro entails it (TKL-1263) and they have a Program of their own.
     @Test func eachPaywallIsForItsRole() {
-        let solo = AppMode(coach: false, trains: true)
-        #expect(solo.offers(.lifter) && !solo.offers(.coach))
+        // A lifter on their own, with a program or with nothing planned yet.
+        for trains in [false, true] {
+            let solo = AppMode(coach: false, trains: trains)
+            #expect(solo.offers(.lifter) && !solo.offers(.coach))
+        }
         let client = AppMode(coach: false, trains: true, coached: true)
         #expect(!client.offers(.lifter) && !client.offers(.coach))
-        for trains in [false, true] {
-            let coach = AppMode(coach: true, trains: trains)
-            #expect(coach.offers(.coach) && !coach.offers(.lifter))
-        }
-        // Coached and a coach too: Coach Pro in coach mode, never Lifter Pro.
+
+        // A coach who trains: both. A coach who doesn't: Coach Pro alone, and no Program tab to plan in.
+        let coachWhoTrains = AppMode(coach: true, trains: true)
+        #expect(coachWhoTrains.offers(.coach) && coachWhoTrains.offers(.lifter))
+        #expect(coachWhoTrains.tabs.contains(.program))
+        let coachOnly = AppMode(coach: true, trains: false)
+        #expect(coachOnly.offers(.coach) && !coachOnly.offers(.lifter))
+        #expect(!coachOnly.tabs.contains(.program))
+
+        // Coached and a coach too: Coach Pro in coach mode, never Lifter Pro — their own coach plans their training.
         let both = AppMode(coach: true, trains: true, coached: true)
         #expect(both.offers(.coach) && !both.offers(.lifter))
     }
