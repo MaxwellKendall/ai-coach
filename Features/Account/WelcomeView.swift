@@ -69,6 +69,7 @@ struct WelcomeView: View {
                 if let coach = UserDefaults.standard.string(forKey: "askPush") { intake = true; askingPush = coach }
             }
         #endif
+        .hotReload()
     }
 
     /// Scrolls when large text needs more than the screen (FIT-364); fills it, centred, otherwise.

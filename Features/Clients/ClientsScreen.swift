@@ -105,6 +105,7 @@ struct ClientsScreen: View {
             .sheet(isPresented: $messaging) { MessageClientsSheet() }
             .sheet(isPresented: $coachPaywall) { PaywallView(plan: .coach) }
         }
+        .hotReload()   // hot reload: this screen redraws when the engine swaps in new code
     }
 
     /// Everyone, narrowed by search.

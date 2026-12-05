@@ -69,6 +69,7 @@ struct CoachScreen: View {
                 .background(.bar)
             }
         }
+        .hotReload()   // hot reload: this screen redraws when the engine swaps in new code
     }
 
     /// Today's workout and logging, said or typed: sent to the screen that acts on it (FIT-47 to FIT-50, FIT-9).

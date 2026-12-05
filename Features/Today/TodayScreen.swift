@@ -315,6 +315,7 @@ struct TodayScreen: View {
             toast = Toast(text: trouble)
             Planner.designing.trouble = nil
         }
+        .hotReload()   // hot reload: this screen redraws when the engine swaps in new code
     }
 
     /// FIT-330: a new day since Today last looked goes to it.
