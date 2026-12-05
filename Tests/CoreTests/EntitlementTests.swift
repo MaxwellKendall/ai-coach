@@ -32,14 +32,23 @@ struct EntitlementTests {
         }
     }
 
-    @Test func lifterProAndCoachProAreSeparate() {
+    /// TKL-1263: Coach Pro entails Lifter Pro. Wherever Lifter Pro is asked for, holding Coach Pro answers yes;
+    /// never the other way round, and the Lifter Pro subscription of its own stays its own (`lifterInStore`, the trial).
+    @Test func coachProEntailsLifterPro() {
+        let coach = access([StoreEntitlement(productID: StoreProducts.coachMonthly, expires: later)])
+        #expect(coach.coach && coach.lifter)
+        #expect(coach.lifterViaCoach)
+        #expect(!coach.lifterInStore)
+        #expect(coach.trialEnds == nil)
+
         let lifter = access([StoreEntitlement(productID: StoreProducts.lifterYearly, expires: later)])
         #expect(lifter.lifter && !lifter.coach)
-        let coach = access([StoreEntitlement(productID: StoreProducts.coachMonthly, expires: later)])
-        #expect(coach.coach && !coach.lifter)
+        #expect(lifter.lifterInStore && !lifter.lifterViaCoach)
+
+        // Bought separately: Lifter Pro is its own, not by way of Coach Pro.
         let both = access([StoreEntitlement(productID: StoreProducts.lifterMonthly, expires: later),
                            StoreEntitlement(productID: StoreProducts.coachYearly, expires: later)])
-        #expect(both.lifter && both.coach)
+        #expect(both.lifter && both.coach && !both.lifterViaCoach)
         #expect(access([]) == Access())
     }
 
@@ -61,11 +70,13 @@ struct EntitlementTests {
     }
 
     /// The server's plan is either store's: Stripe on the web, or the App Store on another device or Apple Account.
-    @Test func theServersPlanCountsForItsOwnPlanOnly() {
+    /// TKL-1263: its coach plan brings Lifter Pro with it, as the App Store's Coach Pro does.
+    @Test func theServersPlanIsEitherStores() {
         let web = access([], lifter: true)
         #expect(web.lifter && !web.coach && !web.lifterInStore)
         let coach = access([], coach: true)
-        #expect(coach.coach && !coach.lifter)
+        #expect(coach.coach && coach.lifter && coach.lifterViaCoach)
+        #expect(!coach.lifterInStore)
     }
 
     /// FIT-122: a gift is Lifter Pro while it lasts, never Coach Pro.
@@ -108,6 +119,16 @@ struct EntitlementTests {
         #expect(PaywallView.length(value: 2, unit: .week) == "2 weeks")
         #expect(PaywallView.length(value: 1, unit: .month) == "1 month")
         #expect(PaywallView.days(value: 2, unit: .week) == StoreProducts.trialDays)
+    }
+
+    /// TKL-1263: with Lifter Pro only by way of Coach Pro, the paywall says so instead of selling it a second time.
+    @Test func theLifterPaywallSaysWhenCoachProIncludesIt() {
+        let viaCoach = access([StoreEntitlement(productID: StoreProducts.coachYearly, expires: later)])
+        #expect(PaywallView.includedNote(.lifter, access: viaCoach) == "Coach Pro includes Lifter Pro.")
+        #expect(PaywallView.includedNote(.coach, access: viaCoach) == nil)
+        let own = access([StoreEntitlement(productID: StoreProducts.lifterYearly, expires: later)])
+        #expect(PaywallView.includedNote(.lifter, access: own) == nil)
+        #expect(PaywallView.includedNote(.lifter, access: access([], gift: later)) == nil)
     }
 
     /// No invented numbers: each plan says what it adds, and what stays free.

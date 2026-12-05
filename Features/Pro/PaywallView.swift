@@ -242,9 +242,18 @@ struct PaywallView: View {
 
     // MARK: With the plan
 
+    /// TKL-1263: Lifter Pro held only by way of Coach Pro: say which plan it comes with, rather than offering a
+    /// second subscription for what the one they pay for already includes.
+    static func includedNote(_ plan: StoreProducts.Plan, access: Access) -> String? {
+        plan == .lifter && access.lifterViaCoach ? "Coach Pro includes Lifter Pro." : nil
+    }
+
     private var subscribed: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("You have \(plan.name)", systemImage: "checkmark.seal.fill").font(.headline)
+            if let note = Self.includedNote(plan, access: pro.access) {
+                Text(note).font(.footnote).foregroundStyle(Color.inkMuted)
+            }
             if plan == .coach {
                 Link(destination: Backend.current.web.appending(path: "claude")) {
                     Text("Connect Claude").font(.headline).frame(maxWidth: .infinity, minHeight: 54)

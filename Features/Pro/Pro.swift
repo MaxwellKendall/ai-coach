@@ -7,8 +7,10 @@ import UserNotifications
 /// same App Store transaction on its side (FIT-102). Entitlements come from StoreKit 2, so a purchase, a renewal, a
 /// refund or a purchase on another device of the same Apple ID shows up here without the app doing anything.
 /// FIT-120: Pro runs the program; free keeps logging, progress and groups. FIT-122: or a year of it, as a gift.
-/// FIT-437: two plans, kept apart: Lifter Pro (AI planning for someone training themselves) and Coach Pro (the
-/// exhaustive coach MCP). Each is had from the App Store here, or from the server's plan, which both stores write.
+/// FIT-437: two plans: Lifter Pro (AI planning for someone training themselves) and Coach Pro (the exhaustive coach
+/// MCP). Each is had from the App Store here, or from the server's plan, which both stores write.
+/// TKL-1263: Coach Pro entails Lifter Pro — it costs more and must never buy less — so `lifterPro` is true for a Coach
+/// Pro subscriber. Not the reverse. The server answers the same (aiProxy's `hasPro`, mcp's `hasEitherPlan`).
 @MainActor @Observable
 final class Pro {
     nonisolated static let trialDays = StoreProducts.trialDays
@@ -31,24 +33,26 @@ final class Pro {
     private(set) var sources: [StoreProducts.Plan: String] = [:]
 
     /// The two plans as of now, from the App Store, the server and gifts.
-    var access: Access { Access.of(store: store, serverLifter: webPro, serverCoach: serverCoachPro, giftUntil: giftUntil) }
+    var access: Access {
+        Access.of(store: store, serverLifter: webPro || debugLifter, serverCoach: serverCoachPro || debugCoach, giftUntil: giftUntil)
+    }
 
-    /// FIT-422: Pro for someone training themselves, however it was bought: the App Store, a gift or the web. Unlike
-    /// `active`, it's never everyone during the pilot and never comes with a coach. It decides who gets AI-designed weeks.
-    var lifterPro: Bool {
-        #if DEBUG
-        // `-pro YES`, or You › Pro (debug).
-        if UserDefaults.standard.bool(forKey: "pro") { return true }
-        #endif
-        return access.lifter
-    }
+    #if DEBUG
+    /// `-pro YES` / `-coachPro YES`, or You › Pro (debug): the plan as if the account had it, read through `Access` so a
+    /// debug launch exercises the rules that follow from it (TKL-1263: Coach Pro entails Lifter Pro), not around them.
+    private var debugLifter: Bool { UserDefaults.standard.bool(forKey: "pro") }
+    private var debugCoach: Bool { UserDefaults.standard.bool(forKey: "coachPro") }
+    #else
+    private var debugLifter: Bool { false }
+    private var debugCoach: Bool { false }
+    #endif
+
+    /// FIT-422: Pro for someone training themselves, however it was bought: the App Store, a gift or the web; or
+    /// (TKL-1263) by way of Coach Pro, which entails it. Unlike `active`, it's never everyone during the pilot and
+    /// never comes with a coach. It decides who gets AI-designed weeks.
+    var lifterPro: Bool { access.lifter }
     /// FIT-437: Coach Pro, the exhaustive MCP; coaching itself is free.
-    var coachPro: Bool {
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "coachPro") { return true }
-        #endif
-        return access.coach
-    }
+    var coachPro: Bool { access.coach }
     func has(_ plan: StoreProducts.Plan) -> Bool { plan == .lifter ? lifterPro : coachPro }
     /// The plan is the App Store's on this Apple Account, so Apple's sheet manages it; otherwise it's the web's.
     func inAppStore(_ plan: StoreProducts.Plan) -> Bool {
@@ -325,14 +329,19 @@ extension StoreEntitlement {
     }
 }
 
-/// FIT-437: who has which plan. Lifter Pro and Coach Pro are separate: one never brings the other. Each is had from an
-/// App Store subscription of its group that's neither revoked nor expired, or the server's plan (Stripe on the web, or
-/// the App Store on another device, in grace or billing retry as the server counts it). A gift is Lifter Pro.
+/// FIT-437: who has which plan. Each is had from an App Store subscription of its group that's neither revoked nor
+/// expired, or the server's plan (Stripe on the web, or the App Store on another device, in grace or billing retry as
+/// the server counts it). A gift is Lifter Pro.
+/// TKL-1263: Coach Pro entails Lifter Pro, so `coach` brings `lifter` with it; Lifter Pro never brings Coach Pro.
+/// `lifterInStore` and `trialEnds` still mean a Lifter Pro subscription of its own, so Manage opens the store that
+/// bills it and a Coach Pro subscriber is never told a Lifter Pro trial is about to renew.
 struct Access: Equatable, Sendable {
     var lifter = false
     var coach = false
     /// Lifter Pro from an App Store subscription on this Apple Account.
     var lifterInStore = false
+    /// TKL-1263: Lifter Pro only because Coach Pro entails it — there's no Lifter Pro subscription or gift of its own.
+    var lifterViaCoach = false
     var trialEnds: Date?
 
     static func of(store: [StoreEntitlement], serverLifter: Bool, serverCoach: Bool, giftUntil: Date?, now: Date = .now) -> Access {
@@ -346,8 +355,10 @@ struct Access: Equatable, Sendable {
             case nil: break
             }
         }
-        access.lifter = access.lifterInStore || serverLifter || giftUntil.map { $0 > now } == true
+        let lifterOfItsOwn = access.lifterInStore || serverLifter || giftUntil.map { $0 > now } == true
         access.coach = access.coach || serverCoach
+        access.lifter = lifterOfItsOwn || access.coach
+        access.lifterViaCoach = access.coach && !lifterOfItsOwn
         return access
     }
 }

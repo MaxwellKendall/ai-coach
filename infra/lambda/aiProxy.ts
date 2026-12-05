@@ -4,8 +4,7 @@ import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-sec
 import type { AppSyncIdentityCognito, AppSyncResolverEvent } from "aws-lambda";
 import { checkEntitlement } from "./entitlement.ts";
 import { giftedUntil } from "./gifts.ts";
-import { planRecord } from "./coachPlan.ts";
-import { effective, type PlanRecord } from "./plan.ts";
+import { hasEitherPlan } from "./coachPlan.ts";
 
 /**
  * FIT-102: the app's one way to Claude. The app runs the conversation (the same code the evals run, `ClaudeModel`)
@@ -14,6 +13,7 @@ import { effective, type PlanRecord } from "./plan.ts";
  * FIT-123: Claude is Pro's. With Apple's signed proof of Pro (`entitlement`) a request goes on; without it, an account
  * has a few for good (`limits.freeRequests`), enough for onboarding's brief and first week, the program it's offered.
  * FIT-426: lifter Pro bought on the web (FIT-327) counts too: it's what pays for AI-designed weeks.
+ * TKL-1263: and Coach Pro, which entails Lifter Pro: the dearer plan is never refused what the cheaper one buys.
  */
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -95,8 +95,16 @@ export async function apiKey() {
   return key;
 }
 
-/** FIT-426: Pro bought on the web, while Stripe still has the plan. FIT-437: or bought in the App Store, registered or notified. */
-export const webPro = (record?: PlanRecord, now = new Date()) => effective(record, now).has;
+/**
+ * Who pays for Claude: Apple's signed proof of either plan, a gift on the account (FIT-122), or either plan on the
+ * account from either store (FIT-426, FIT-437). TKL-1263: Coach Pro entails Lifter Pro, so `hasEitherPlan` decides it,
+ * the same answer the full connector gets (mcp.ts).
+ */
+export async function hasPro(uid: string, entitlement: string | null | undefined, now = new Date()): Promise<boolean> {
+  if (checkEntitlement(entitlement, now).pro) return true;
+  if ((await giftedUntil(uid, now)) !== undefined) return true;
+  return hasEitherPlan(uid, now);
+}
 
 export async function handler(event: AppSyncResolverEvent<{ request: unknown; entitlement?: string | null }>) {
   const uid = (event.identity as AppSyncIdentityCognito | null)?.sub;
@@ -104,10 +112,8 @@ export async function handler(event: AppSyncResolverEvent<{ request: unknown; en
   const allowed = allowedRequest(event.arguments.request);
   if ("error" in allowed) throw new Error(allowed.error);
   const now = new Date();
-  // FIT-122: or Pro from a redeemed gift, on the account.
   // FIT-216: coaches and their clients no longer get it free; the pilot has no AI of its own.
-  const pro = checkEntitlement(event.arguments.entitlement, now).pro || (await giftedUntil(uid, now)) !== undefined
-    || webPro(await planRecord(uid, "pro"), now);
+  const pro = await hasPro(uid, event.arguments.entitlement, now);
   if (!pro && !(await allowance(uid, "AIFREE", limits.freeRequests))) {
     throw new Error(`${PRO_REQUIRED}: start your free trial so your coach can keep planning.`);
   }
