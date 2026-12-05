@@ -33,6 +33,8 @@ targetTemplates:
       - Resources
       # TKL-802: the widget's views, for the Debug widget gallery (-widgets) that screenshots each family and state.
       - Widgets/TodayWidgetViews.swift
+      # TKL-1023: the island's minimal view, for the same gallery (-widgets minimal).
+      - Widgets/LiveActivityMinimal.swift
     # FIT-185: GPS keeps recording a run with the phone locked. The other keys are generated (GENERATE_INFOPLIST_FILE).
     info:
       path: App/Info.plist
@@ -110,6 +112,7 @@ targets:
     sources:
       - Widgets
       - Features/Log/WorkoutActivityAttributes.swift
+      - Features/Log/WorkoutIntent.swift
       - Core/Widget/TodaySnapshot.swift
     entitlements:
       path: Widgets/AICoachWidgets.entitlements
@@ -126,6 +129,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.maxwellkendall.aicoach.widgets
+        # TKL-801: WorkoutIntent's perform runs in the app; the extension only names it.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1"
   AICoachTests:

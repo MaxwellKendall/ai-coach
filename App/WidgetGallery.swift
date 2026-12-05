@@ -56,4 +56,46 @@ struct WidgetGallery: View {
             .shadow(color: .black.opacity(0.18), radius: 8, y: 6)
     }
 }
+/// TKL-1023, Debug only: the Live Activity's minimal view in each phase, drawn the way iOS shows it when another
+/// app's activity holds the island (the island pill, and Barbrabell's circle detached beside it), at the iPhone 17 Pro's
+/// island size on a wallpaper. `-widgets minimal`; light or dark from the simulator's appearance; `-plate red`.
+struct MinimalIslandGallery: View {
+    private let start = Date.now
+    private var tint: Color { LiveActivityTint.color(Plate.current.rawValue) }
+
+    private var faces: [(String, LiveActivityMinimal.Face)] {
+        [("Lifting", .progress(0.4)),
+         ("Resting", .rest(starts: start.addingTimeInterval(-30), ends: start.addingTimeInterval(60))),
+         ("Rest over", .restOver),
+         ("Done", .done)]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            Text("MINIMAL ISLAND").font(.system(size: 11)).tracking(0.55).foregroundStyle(.white.opacity(0.85))
+            ForEach(faces, id: \.0) { name, face in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    HStack(spacing: 8) {
+                        // The island holding the other activity, then Barbrabell's minimal circle.
+                        Capsule().fill(.black).frame(width: 126, height: 37)
+                        LiveActivityMinimal(face: face, tint: tint)
+                            .frame(width: 25, height: 25)
+                            .frame(width: 37, height: 37)
+                            .background(.black, in: .circle)
+                            .environment(\.colorScheme, .dark)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(name), minimal island")
+                            .accessibilityIdentifier("minimal-\(name)")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24).padding(.top, 24)
+        .background(LinearGradient(colors: [Color(red: 0.81, green: 0.85, blue: 0.9), Color(red: 0.56, green: 0.64, blue: 0.76)],
+                                   startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+    }
+}
 #endif
