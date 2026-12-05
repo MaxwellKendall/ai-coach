@@ -1,4 +1,6 @@
 /** Pure pieces of `npm run release` (FIT-431). No network, no secrets printed. */
+import { accessSync, constants } from "node:fs";
+import { join } from "node:path";
 
 export const TERMS_LINE = "Terms of Use: https://barbrabell.com/terms";
 
@@ -97,6 +99,52 @@ export function checkListing(listing, fail) {
 // A real run stops before building only for failures that block the upload; a dry run never stops early.
 export function stopsBeforeBuild(failures, dryRun) {
   return !dryRun && failures.blocksUpload();
+}
+
+function defaultHasInfraTsx(infraDir) {
+  try {
+    accessSync(join(infraDir, "node_modules", ".bin", "tsx"), constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * TKL-1265: `npm run release` runs `review-invites` and `review-account` in `infra/`, which
+ * execute via `tsx`. A fresh worktree has no `infra/node_modules`, so preflight ensures it is
+ * installed with `npm ci` before building, bumping or uploading; any failure blocks the upload.
+ */
+export async function ensureInfraDeps({
+  infraDir,
+  hasTsx = defaultHasInfraTsx,
+  install,
+  log = console.log,
+  fail,
+}) {
+  if (hasTsx(infraDir)) {
+    log("Preflight: infra/node_modules ready.");
+    return true;
+  }
+  log("Preflight: infra/node_modules is missing; running `npm ci --include=dev` in infra/.");
+  let code = 1;
+  let errorMessage = "";
+  try {
+    code = await install("npm", ["ci", "--include=dev"], { cwd: infraDir });
+  } catch (error) {
+    errorMessage = error?.message || String(error);
+  }
+  if (code !== 0) {
+    const detail = errorMessage ? ` (${errorMessage})` : ` (exit ${code})`;
+    fail(`Preflight: infra/node_modules is missing and \`npm ci --include=dev\` in infra/ failed${detail}. Run \`npm --prefix infra ci --include=dev\` and retry.`);
+    return false;
+  }
+  if (!hasTsx(infraDir)) {
+    fail("Preflight: `npm ci --include=dev` in infra/ exited 0, but infra/node_modules/.bin/tsx is still missing. Run `npm --prefix infra ci --include=dev` and retry.");
+    return false;
+  }
+  log("Preflight: infra/node_modules installed.");
+  return true;
 }
 
 export function reviewNotes(template, fields) {
