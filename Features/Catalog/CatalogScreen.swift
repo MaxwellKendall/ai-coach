@@ -45,6 +45,8 @@ extension TemplateKind: Identifiable {
 
 private struct TemplateList: View {
     @Query(sort: \Template.name) private var templates: [Template]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var templateZoom
     let kind: TemplateKind
     let search: String
 
@@ -56,12 +58,14 @@ private struct TemplateList: View {
         List(shown) { template in
             NavigationLink {
                 TemplateDetailView(template: template)
+                    .zoomNavigation(sourceID: template.id, in: templateZoom)
             } label: {
                 VStack(alignment: .leading) {
                     Text(template.name)
                     Text(subtitle(template)).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .matchedTransitionSource(id: template.id, in: templateZoom)
         }
     }
 

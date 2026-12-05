@@ -296,6 +296,7 @@ struct WeekReviewCard: View {
             .foregroundStyle(Color(.systemBackground))
             .padding(18)
             .background(Color.primary, in: .rect(cornerRadius: 24))
+            .arrivalSweep(cornerRadius: 24)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

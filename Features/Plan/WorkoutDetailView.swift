@@ -9,6 +9,8 @@ import SwiftData
 struct WorkoutDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var detailZoom
     @Query(sort: \Template.name) private var templates: [Template]
     let items: [PlannedActivity]
     var startTitle: String?
@@ -36,6 +38,9 @@ struct WorkoutDetailView: View {
     @State private var undoing = false
     @State private var picking: Picking?
     @State private var howTo: String?
+    /// TKL-935 (D3, D4): swap flip counters and moved-block lift highlight.
+    @State private var swapFlips: [Int: Int] = [:]
+    @State private var liftedBlock: Int?
 
     /// FIT-81: what the exercise picker is for.
     enum Picking: Identifiable {
@@ -87,11 +92,17 @@ struct WorkoutDetailView: View {
                         if block.rounds > 0 {
                             blockCard(index, block, names, letter: SessionPlan.letter(session.blocks[..<index].filter { $0.rounds > 0 }.count))
                                 .id(block.id)
+                                .motionTransition(.asymmetric(
+                                    insertion: .offset(y: 22).combined(with: .scale(scale: 0.92, anchor: .bottom)).combined(with: .opacity),
+                                    removal: .scale(scale: 0.92, anchor: .top).combined(with: .opacity)
+                                ))
                         }
                     }
                     HStack(spacing: 10) {
                         addButton("Add exercise") { picking = .add }
+                            .matchedTransitionSource(id: "addExercise", in: detailZoom)
                         addButton("Add warm-up") { picking = .addWarmup }
+                            .matchedTransitionSource(id: "addWarmup", in: detailZoom)
                     }
                 }
                 .padding(16)
@@ -128,20 +139,43 @@ struct WorkoutDetailView: View {
         }
         .sheet(item: $picking) { picking in
             let inSession = Set(session.blocks.flatMap(\.movements).map(\.exercise))
-            switch picking {
-            case .swap(let block, let movement, let exercise):
-                ExercisePicker(title: "Swap \(names[exercise] ?? exercise)", replacing: exercise, excluding: inSession) { slug in
-                    withAnimation(.settle) { session.swap(block: block, movement: movement, to: slug) }
-                }
-            case .add:
-                ExercisePicker(title: "Add exercise", excluding: inSession) { slug in
-                    withAnimation(.settle) { session.add(slug) }
-                }
-            case .addWarmup:
-                ExercisePicker(title: "Add to the warm-up", excluding: inSession, warmup: true) { slug in
-                    withAnimation(.settle) { session.addWarmup(slug) }
+            Group {
+                switch picking {
+                case .swap(let block, let movement, let exercise):
+                    ExercisePicker(title: "Swap \(names[exercise] ?? exercise)", replacing: exercise, excluding: inSession) { slug in
+                        withMotion(.settle) {
+                            swapFlips[block, default: 0] += 1
+                            session.swap(block: block, movement: movement, to: slug)
+                        }
+                    }
+                case .add:
+                    ExercisePicker(title: "Add exercise", excluding: inSession) { slug in
+                        withMotion(.settle) { session.add(slug) }
+                    }
+                case .addWarmup:
+                    ExercisePicker(title: "Add to the warm-up", excluding: inSession, warmup: true) { slug in
+                        withMotion(.settle) { session.addWarmup(slug) }
+                    }
                 }
             }
+            .zoomNavigation(sourceID: pickerZoomID(picking), in: detailZoom)
+        }
+    }
+
+    private func pickerZoomID(_ picking: Picking) -> String {
+        switch picking {
+        case .swap(let block, _, _): "swap-\(block)"
+        case .add: "addExercise"
+        case .addWarmup: "addWarmup"
+        }
+    }
+
+    private func pulseMoveLift(_ targetIndex: Int) {
+        guard !reduceMotion else { return }
+        liftedBlock = targetIndex
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(380))
+            if liftedBlock == targetIndex { liftedBlock = nil }
         }
     }
 
@@ -201,6 +235,9 @@ struct WorkoutDetailView: View {
 
     private func blockCard(_ index: Int, _ block: SessionPlan.Block, _ names: [String: String], letter: String) -> some View {
         let open = !collapsed.contains(block.id)
+        let lifted = liftedBlock == index
+        let flipCount = swapFlips[index, default: 0]
+        let reduced = reduceMotion
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 // TKL-793: a lift's card leads with its demo, one tap from the how-to; a superset's are on its lifts' lines.
@@ -208,14 +245,23 @@ struct WorkoutDetailView: View {
                     DemoTile(slug: movement.exercise, name: names[movement.exercise] ?? movement.exercise) { howTo = movement.exercise }
                 }
                 Button {
-                    withAnimation(.tap) { if open { collapsed.insert(block.id) } else { collapsed.remove(block.id) } }
+                    withMotion(.tap) { if open { collapsed.insert(block.id) } else { collapsed.remove(block.id) } }
                 } label: {
                     HStack(spacing: 12) {
                         BlockBadge(letter: letter)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(Self.kind(block)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                .contentTransition(reduceMotion ? .identity : .numericText())
                             Text(block.movements.map { names[$0.exercise] ?? $0.exercise }.joined(separator: " + "))
                                 .font(.headline).multilineTextAlignment(.leading)
+                                .keyframeAnimator(initialValue: 0.0, trigger: flipCount) { content, angle in
+                                    content.rotation3DEffect(.degrees(reduced ? 0 : angle), axis: (x: 1, y: 0, z: 0))
+                                } keyframes: { _ in
+                                    KeyframeTrack {
+                                        LinearKeyframe(-90, duration: 0.14)
+                                        SpringKeyframe(0, duration: 0.28)
+                                    }
+                                }
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.down").rotationEffect(.degrees(open ? 180 : 0)).foregroundStyle(.secondary)
@@ -226,11 +272,26 @@ struct WorkoutDetailView: View {
             }
             if open {
                 BlockEditor(session: $session, index: index, names: names, templates: templates, selected: $selected,
-                            onSwap: { picking = .swap(block: $0, movement: $1, exercise: $2) }, onHowTo: { howTo = $0 }, tiles: true)
+                            onSwap: { picking = .swap(block: $0, movement: $1, exercise: $2) }, onHowTo: { howTo = $0 }, tiles: true,
+                            zoomNamespace: detailZoom,
+                            onMoved: { _, to in pulseMoveLift(to) })
+                    .padding(.leading, block.isGroup ? 14 : 0)
+                    .background(alignment: .leading) {
+                        if block.isGroup {
+                            AnimatedSupersetBracket(reduceMotion: reduceMotion)
+                                .frame(width: 8)
+                                .padding(.vertical, 8)
+                        }
+                    }
+                    .motionTransition(SessionList.unfold)
             }
         }
         .padding(14)
         .background(.background, in: .rect(cornerRadius: 24))
+        .scaleEffect(lifted && !reduceMotion ? 1.03 : 1)
+        .shadow(color: lifted && !reduceMotion ? .black.opacity(0.16) : .clear, radius: 14, y: 8)
+        .zIndex(lifted ? 2 : 0)
+        .animation(reduceMotion ? nil : .settle, value: lifted)
     }
 
     // MARK: Bottom
@@ -239,7 +300,7 @@ struct WorkoutDetailView: View {
         if selected != nil {
             SetStepper(session: $session, selected: $selected, names: names)
             .background(.bar)
-            .motionTransition(.move(edge: .bottom))
+            .motionTransition(.scale(scale: 0.92, anchor: .top).combined(with: .opacity))
         } else if let startTitle {
             Button {
                 if let onStartOwn {
@@ -335,14 +396,17 @@ struct WorkoutDetailView: View {
     }
 }
 
-/// The block letter in a dark rounded square, as in the prototype.
+/// The block letter in a dark rounded square, as in the prototype. TKL-935 (D5): re-letters with a roll.
 struct BlockBadge: View {
     let letter: String
     var size: CGFloat = 36
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Text(letter)
             .font(.system(size: size * 0.55, weight: .bold)) // ui-score: allow dynamic-type: glyph sized to its fixed frame
+            .contentTransition(reduceMotion ? .opacity : .numericText())
+            .animation(reduceMotion ? nil : .tap, value: letter)
             .foregroundStyle(Color.canvas)
             .frame(width: size, height: size)
             .background(Color.ink, in: .rect(cornerRadius: size * 0.3))

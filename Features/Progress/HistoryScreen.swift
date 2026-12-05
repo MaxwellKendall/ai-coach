@@ -5,6 +5,8 @@ import SwiftUI
 /// above them, what the coach sees of you: each main lift's estimated max, sessions done of planned, and check-ins.
 struct HistoryScreen: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var historyZoom
     @Query(sort: \LogEntry.timestamp) private var entries: [LogEntry]
     @Query private var templates: [Template]
     /// Your training as sync units, the coach's view's input; worked out again when the log changes.
@@ -25,6 +27,7 @@ struct HistoryScreen: View {
                     ForEach(days) { day in
                         NavigationLink {
                             HistoryDayView(day: day, names: names)
+                                .zoomNavigation(sourceID: day.id, in: historyZoom)
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -39,6 +42,7 @@ struct HistoryScreen: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .matchedTransitionSource(id: day.id, in: historyZoom)
                         if day.id != days.last?.id { Divider() }
                     }
                 }
@@ -79,17 +83,26 @@ struct ExerciseHistorySection: View {
     var title = "Your last sessions"
     @Query(sort: \LogEntry.timestamp) private var entries: [LogEntry]
     @Query private var templates: [Template]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
 
     var body: some View {
-        let days = ExerciseHistory.days(Planner.loggedSets(entries.filter { $0.kind == .workout }, templates: templates), exercise: slug).prefix(limit)
+        let days = Array(ExerciseHistory.days(Planner.loggedSets(entries.filter { $0.kind == .workout }, templates: templates), exercise: slug).prefix(limit))
         if !days.isEmpty {
             Section(title) {
-                ForEach(Array(days)) { day in
+                ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
                     if let lift = day.lifts.first {
                         ExerciseHistory.LiftRow(name: day.date.formatted(.dateTime.month(.abbreviated).day()), lift: lift)
+                            .opacity(revealed || reduceMotion ? 1 : 0)
+                            .offset(y: revealed || reduceMotion ? 0 : 12)
+                            .animation(
+                                reduceMotion ? nil : .settle.delay(CascadeMotion.delay(index: index, step: 0.04, lead: 0.12, reduceMotion: reduceMotion)),
+                                value: revealed
+                            )
                     }
                 }
             }
+            .onAppear { revealed = true }
         }
     }
 }

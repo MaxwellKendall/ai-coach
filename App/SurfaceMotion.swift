@@ -156,7 +156,7 @@ struct SurfaceMotionPreview: View {
 
             TimelineView(.animation(paused: reduceMotion)) { context in
                 let time = context.date.timeIntervalSince(start)
-                RoundedRectangle(cornerRadius: 20)
+                RoundedRectangle(cornerRadius: 24)
                     .fill(Color.inkMuted)
                     .sheen(angle: .degrees(30 + 90 * sin(time * .pi)))
                     .frame(height: 144)

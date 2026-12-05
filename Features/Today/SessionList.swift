@@ -10,6 +10,8 @@ import SwiftUI
 /// Prototype: https://claude.ai/artifact/4RAUoAwczRiRNG9NuAu5Vz
 struct SessionList: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var editorZoom
     let session: SessionPlan
     let names: [String: String]
     /// The last working load logged for each exercise, for "+5 lb".
@@ -29,6 +31,10 @@ struct SessionList: View {
     @State private var picking: Picking?
     /// FIT-356: the lift whose how-to (and history) is open.
     @State private var looking: String?
+    /// TKL-935 (D3, D4): swap flip state and moved-block lift highlight.
+    @State private var swapFlips: [Int: Int] = [:]
+    @State private var swappedSlug: String?
+    @State private var liftedBlock: Int?
     @Query private var templates: [Template]
 
     /// What the exercise picker is for.
@@ -71,12 +77,19 @@ struct SessionList: View {
                 warmup(firstLoad)
             } else if onEdit != nil {
                 // A session with nothing to warm up to (bodyweight, say) has no warm-up row: offer one.
-                addButton("Warm-up") { picking = .warmup }.overlay(alignment: .bottom) { Divider() }
+                addButton("Warm-up") { picking = .warmup }
+                    .matchedTransitionSource(id: "addWarmup", in: editorZoom)
+                    .overlay(alignment: .bottom) { Divider() }
             }
             // FIT-300: the written warm-up's blocks are in the warm-up row, not among the lifts; indices stay the session's.
             let lifts = session.blocks.indices.filter { session.blocks[$0].rounds > 0 }
-            ForEach(lifts, id: \.self) { index in
+            let stableKeys = SessionListMotion.stableKeys(for: session.blocks)
+            let keyedLifts = lifts.map { (index: $0, key: stableKeys[$0] ?? "\($0)") }
+            ForEach(keyedLifts, id: \.key) { item in
+                let index = item.index
                 let block = session.blocks[index]
+                let lifted = liftedBlock == index
+                let isSwapped = swappedSlug != nil && block.movements.contains { $0.exercise == swappedSlug }
                 // The last lift has no rule under it unless Add exercise follows.
                 let ruled = onEdit != nil || index != lifts.last
                 VStack(alignment: .leading, spacing: 0) {
@@ -85,7 +98,9 @@ struct SessionList: View {
                     if open == index, onEdit != nil {
                         BlockEditor(session: editable, index: index, names: names, templates: templates, selected: $selected,
                                     onSwap: { picking = .swap(block: $0, movement: $1, exercise: $2) },
-                                    onHowTo: { looking = $0 }, onFill: true)
+                                    onHowTo: { looking = $0 }, onFill: true,
+                                    zoomNamespace: editorZoom,
+                                    onMoved: { _, to in pulseMoveLift(to) })
                             .padding(14)
                             .background(Color.fill.opacity(0.6), in: .rect(cornerRadius: 18))
                             .padding(.bottom, Self.rowPadding)
@@ -95,15 +110,27 @@ struct SessionList: View {
                 // TKL-782: the sets show only inside the lift's own frame as it grows or shrinks, so the rows below
                 // never slide over them while they fade.
                 .clipped()
+                .scaleEffect(lifted && !reduceMotion ? 1.03 : 1)
+                .shadow(color: lifted && !reduceMotion ? .black.opacity(0.16) : .clear, radius: 14, y: 8)
+                .zIndex(lifted ? 2 : 0)
+                .animation(reduceMotion ? nil : .settle, value: lifted)
+                .motionTransition(isSwapped ? .identity : .asymmetric(
+                    insertion: .offset(y: 22).combined(with: .scale(scale: 0.92, anchor: .bottom)).combined(with: .opacity),
+                    removal: .scale(scale: 0.92, anchor: .top).combined(with: .opacity)
+                ))
                 .overlay(alignment: .bottom) { if ruled { Divider() } }
             }
-            if onEdit != nil { addButton("Exercise") { picking = .add } }
+            if onEdit != nil {
+                addButton("Exercise") { picking = .add }
+                    .matchedTransitionSource(id: "addExercise", in: editorZoom)
+            }
         }
         .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
             SetStepper(session: editable, selected: $selected, names: names)
                 .presentationDetents([.height(250)])
                 .presentationBackgroundInteraction(.enabled(upThrough: .height(250)))
                 .presentationDragIndicator(.hidden)
+                .zoomNavigation(sourceID: selected.map(BlockEditor.cellZoomID) ?? "stepper", in: editorZoom, active: selected != nil)
         }
         .sheet(item: Binding(get: { looking.map(HowToID.init) }, set: { looking = $0?.id })) { item in
             // TKL-793: it pages through the session's lifts, starting at the one tapped.
@@ -111,16 +138,48 @@ struct SessionList: View {
         }
         .sheet(item: $picking) { picking in
             let inSession = Set(session.blocks.flatMap(\.movements).map(\.exercise))
-            switch picking {
-            case .warmup:
-                ExercisePicker(title: "Add to the warm-up", excluding: inSession, warmup: true) { slug in change { $0.addWarmup(slug) } }
-            case .add:
-                ExercisePicker(title: "Add exercise", excluding: inSession) { slug in change { $0.add(slug) } }
-            case .swap(let block, let movement, let exercise):
-                ExercisePicker(title: "Swap \(names[exercise] ?? exercise)", replacing: exercise, excluding: inSession) { slug in
-                    change { $0.swap(block: block, movement: movement, to: slug) }
+            Group {
+                switch picking {
+                case .warmup:
+                    ExercisePicker(title: "Add to the warm-up", excluding: inSession, warmup: true) { slug in
+                        withMotion(.settle) { change { $0.addWarmup(slug) } }
+                    }
+                case .add:
+                    ExercisePicker(title: "Add exercise", excluding: inSession) { slug in
+                        withMotion(.settle) { change { $0.add(slug) } }
+                    }
+                case .swap(let block, let movement, let exercise):
+                    ExercisePicker(title: "Swap \(names[exercise] ?? exercise)", replacing: exercise, excluding: inSession) { slug in
+                        swappedSlug = slug
+                        withMotion(.settle) {
+                            swapFlips[block, default: 0] += 1
+                            change { $0.swap(block: block, movement: movement, to: slug) }
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(450))
+                            if swappedSlug == slug { swappedSlug = nil }
+                        }
+                    }
                 }
             }
+            .zoomNavigation(sourceID: pickerZoomID(picking), in: editorZoom)
+        }
+    }
+
+    private func pickerZoomID(_ picking: Picking) -> String {
+        switch picking {
+        case .warmup: "addWarmup"
+        case .add: "addExercise"
+        case .swap(let block, _, _): "swap-\(block)"
+        }
+    }
+
+    private func pulseMoveLift(_ targetIndex: Int) {
+        guard !reduceMotion else { return }
+        liftedBlock = targetIndex
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(380))
+            if liftedBlock == targetIndex { liftedBlock = nil }
         }
     }
 
@@ -201,6 +260,7 @@ struct SessionList: View {
                     }
                     if onEdit != nil {
                         addButton("Exercise", nested: true) { picking = .warmup }
+                            .matchedTransitionSource(id: "addWarmup", in: editorZoom)
                     }
                     if let first {
                         VStack(alignment: .leading, spacing: 6) {
@@ -257,8 +317,8 @@ struct SessionList: View {
             }
             .padding(.leading, 20)
             .background(alignment: .leading) {
-                // The bracket: lifts done back to back, as coaches write A1/A2.
-                Bracket().stroke(Color.inkFaint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                // TKL-935 (D5): the superset bracket draws on when grouped.
+                AnimatedBracket(reduceMotion: reduceMotion)
                     .frame(width: 10).padding(.vertical, 24).padding(.leading, 4)
             }
         }
@@ -268,21 +328,21 @@ struct SessionList: View {
         let done = checked?.wrappedValue.contains(block) == true
         let load = Self.load(movement)
         let name = names[movement.exercise] ?? movement.exercise
+        let flipCount = swapFlips[block, default: 0]
+        let reduced = reduceMotion
         // Simplicity pass (2026-11-11): the "+5 lb" chip alone says it went up; FIT-277's line saying why is gone.
         let up = load.flatMap { load in previous[movement.exercise].map { load - $0 } }.flatMap { $0 > 0 ? $0 : nil }
         let unit = movement.working.first?.value("load_lb_hand") != nil ? "lb each" : "lb"
         return HStack(alignment: .center, spacing: Self.gap) {
             if let checked {
-                Button { toggle(block, in: checked) } label: {
-                    Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.title2)
-                        .foregroundStyle(done ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.inkFaint))
-                        .frame(width: Self.column, height: Self.column)
+                LiftCheckCircle(done: done, reduceMotion: reduceMotion) {
+                    toggle(block, in: checked)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(done ? "Done" : "Check off as done")
             }
             if let letter {
                 Text(letter).font(.caption2.weight(.heavy)).foregroundStyle(Color.inkMuted)
+                    .contentTransition(reduceMotion ? .opacity : .numericText())
+                    .animation(reduceMotion ? nil : .tap, value: letter)
                     .frame(width: 18, height: 18).background(Color.surface, in: .circle)
                     .overlay { Circle().stroke(Color.inkFaint, lineWidth: 2) }
             }
@@ -293,31 +353,45 @@ struct SessionList: View {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
                 layout {
                     let title = Text(name).font(.body.weight(.semibold)).foregroundStyle(done ? Color.inkMuted : Color.ink)
+                        .keyframeAnimator(initialValue: 0.0, trigger: flipCount) { content, angle in
+                            content.rotation3DEffect(.degrees(reduced ? 0 : angle), axis: (x: 1, y: 0, z: 0))
+                        } keyframes: { _ in
+                            KeyframeTrack {
+                                LinearKeyframe(-90, duration: 0.14)
+                                SpringKeyframe(0, duration: 0.28)
+                            }
+                        }
                     let dose = Text(Self.dose(movement)).font(.footnote).foregroundStyle(Color.inkMuted)
+                        .contentTransition(reduceMotion ? .identity : .numericText())
                     // TKL-785: the "+5 lb" pill sits beside the name when both fit on one line; else beside the dose
                     // when that fits; else on a line of its own. The pill never breaks, nor the dose beside it.
                     // (A long name may wrap in the last two; it doesn't count toward what fits.)
                     let wraps = title.frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                     ViewThatFits(in: .horizontal) {
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) { title.lineLimit(1); if let up { Self.raise(up) } }
+                            HStack(spacing: 6) { title.lineLimit(1); if let up { RaiseBadge(up: up, index: block, reduceMotion: reduceMotion) } }
                             dose
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             wraps
-                            HStack(spacing: 8) { dose.lineLimit(1); if let up { Self.raise(up) } }
+                            HStack(spacing: 8) { dose.lineLimit(1); if let up { RaiseBadge(up: up, index: block, reduceMotion: reduceMotion) } }
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             wraps
                             dose
-                            if let up { Self.raise(up) }
+                            if let up { RaiseBadge(up: up, index: block, reduceMotion: reduceMotion) }
                         }
                     }
                     if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                     if let load {
-                        (Text(Coach.number(load)).font(.display(22, weight: .semibold, relativeTo: .title2))
-                         + Text(" \(unit)").font(.subheadline.weight(.semibold)).foregroundStyle(Color.inkMuted))
-                            .monospacedDigit()
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(Coach.number(load))
+                                .font(.display(22, weight: .semibold, relativeTo: .title2))
+                                .contentTransition(reduceMotion ? .identity : .numericText(value: load))
+                                .animation(reduceMotion ? nil : .tap, value: load)
+                            Text(unit).font(.subheadline.weight(.semibold)).foregroundStyle(Color.inkMuted)
+                        }
+                        .monospacedDigit()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -339,6 +413,15 @@ struct SessionList: View {
             }
         }
         .padding(.vertical, Self.rowPadding)
+        .keyframeAnimator(initialValue: 1.0, trigger: done) { content, scale in
+            content.scaleEffect(done && !reduced ? scale : 1.0)
+        } keyframes: { _ in
+            KeyframeTrack {
+                SpringKeyframe(0.985, duration: 0.1)
+                SpringKeyframe(1.0, duration: 0.22)
+            }
+        }
+        .animation(reduceMotion ? nil : .tap, value: done)
     }
 
     private func toggle(_ block: Int, in checked: Binding<Set<Int>>) {
@@ -399,5 +482,98 @@ private struct Bracket: Shape {
         path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.maxY), control: CGPoint(x: rect.minX, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
         return path
+    }
+}
+
+/// TKL-935 (D5): draws the superset bracket on arrival. Instant under Reduce Motion.
+private struct AnimatedBracket: View {
+    let reduceMotion: Bool
+    @State private var drawn = false
+
+    var body: some View {
+        Bracket()
+            .trim(from: 0, to: drawn || reduceMotion ? 1 : 0)
+            .stroke(Plate.current.mark, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .onAppear {
+                if reduceMotion {
+                    drawn = true
+                } else {
+                    withAnimation(.reveal.speed(1.4)) { drawn = true }
+                }
+            }
+    }
+}
+
+/// TKL-935 (T3): check-off circle that fills in Plate accent from the tap location and draws the checkmark.
+private struct LiftCheckCircle: View {
+    let done: Bool
+    let reduceMotion: Bool
+    let action: () -> Void
+    @State private var tapOrigin = UnitPoint.center
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .strokeBorder(done ? Plate.current.accent : Color.inkFaint, lineWidth: 2)
+                Circle()
+                    .fill(Plate.current.accent)
+                    .scaleEffect(done ? 2.1 : 0.01, anchor: tapOrigin)
+                    .opacity(done ? 1 : 0)
+                    .clipShape(.circle)
+                    .animation(reduceMotion ? nil : .tap, value: done)
+                CheckmarkStroke()
+                    .trim(from: 0, to: done ? 1 : 0)
+                    .stroke(Plate.current.onAccent, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+                    .frame(width: 16, height: 16)
+                    .animation(reduceMotion ? nil : .tap.delay(done ? 0.07 : 0), value: done)
+            }
+            .frame(width: SessionList.column, height: SessionList.column)
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0).onChanged { value in
+                let size = SessionList.column
+                tapOrigin = UnitPoint(
+                    x: min(1, max(0, value.location.x / size)),
+                    y: min(1, max(0, value.location.y / size))
+                )
+            }
+        )
+        .sensoryFeedback(.tick, trigger: done)
+        .accessibilityLabel(done ? "Done" : "Check off as done")
+    }
+}
+
+/// TKL-935 (T6, D2): "+5 lb" pops in once when the day first shows, and rolls its value when edited.
+private struct RaiseBadge: View {
+    let up: Double
+    let index: Int
+    let reduceMotion: Bool
+    @State private var shown = false
+
+    var body: some View {
+        Text("+\(Coach.number(up)) lb")
+            .font(.caption.weight(.bold))
+            .foregroundStyle(Color.good)
+            .monospacedDigit()
+            .contentTransition(reduceMotion ? .identity : .numericText(value: up))
+            .animation(reduceMotion ? nil : .tap, value: up)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 7).padding(.vertical, 1)
+            .background(Color.good.opacity(0.14), in: .capsule)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.4)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .onAppear {
+                guard !shown else { return }
+                if reduceMotion {
+                    shown = true
+                } else {
+                    withAnimation(.spring(duration: 0.42, bounce: 0.42).delay(0.15 + Double(index) * 0.06)) {
+                        shown = true
+                    }
+                }
+            }
     }
 }

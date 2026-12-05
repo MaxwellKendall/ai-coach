@@ -16,6 +16,18 @@ struct BlockEditor: View {
     var onFill = false
     /// TKL-793: a superset's lifts lead with their demo tiles (Program); Today's rows already have them.
     var tiles = false
+    /// TKL-935 (D2, D3): namespace for cell → SetStepper and Swap → ExercisePicker zoom transitions.
+    var zoomNamespace: Namespace.ID? = nil
+    /// TKL-935 (D4): notifies the host when a block is moved so it can lift with scale and shadow while siblings part.
+    var onMoved: ((_ from: Int, _ to: Int) -> Void)? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rowsRevealed = false
+    @State private var addSetTick = 0
+
+    static func cellZoomID(_ cell: Cell) -> String {
+        "cell-\(cell.block)-\(cell.movement)-\(cell.set)-\(cell.metric)"
+    }
 
     /// TKL-793: "How to Do It" stays in ⋯ only for an exercise without a demo tile (no clip, no photo) that still has
     /// steps or a YouTube link.
@@ -40,7 +52,10 @@ struct BlockEditor: View {
                         HStack(spacing: 12) {
                             // TKL-793: in Program's card each superset lift leads with its demo (Today's rows have theirs).
                             if tiles { DemoTile(slug: movement.exercise, name: name) { onHowTo(movement.exercise) } }
-                            Text("\(letter)\(m + 1)  \(name)").font(.subheadline.weight(.semibold))
+                            Text("\(letter)\(m + 1)  \(name)")
+                                .font(.subheadline.weight(.semibold))
+                                .contentTransition(reduceMotion ? .opacity : .numericText())
+                                .animation(reduceMotion ? nil : .tap, value: letter)
                         }
                     }
                     if let note = movement.working.first?.note, !note.isEmpty {
@@ -52,14 +67,26 @@ struct BlockEditor: View {
                                load: loadMetric(movement.exercise), weighted: weighted(movement.exercise),
                                id: { "set.\(m).\(label).\($0)" },
                                cell: { Cell(block: index, movement: m, set: s, metric: $0) })
+                            .opacity(rowsRevealed || reduceMotion ? 1 : 0)
+                            .offset(y: rowsRevealed || reduceMotion ? 0 : -6)
+                            .animation(
+                                reduceMotion ? nil : .settle.delay(CascadeMotion.delay(index: s, step: 0.03, reduceMotion: reduceMotion)),
+                                value: rowsRevealed
+                            )
+                            .motionTransition(.asymmetric(
+                                insertion: .offset(y: -26).combined(with: .scale(scale: 0.92, anchor: .top)).combined(with: .opacity),
+                                removal: .scale(scale: 0.94).combined(with: .opacity)
+                            ))
                             .swipeToDelete(enabled: session.canRemove(block: index, movement: m, set: s),
                                            label: set.isWarmup ? "Delete warm-up set" : block.isGroup ? "Delete round \(label)" : "Delete set \(label)") {
-                                withAnimation(.settle) { selected = nil; session.removeSet(block: index, movement: m, set: s) }
+                                withMotion(.settle) { selected = nil; session.removeSet(block: index, movement: m, set: s) }
                             }
                     }
                 }
                 footer(block)
             }
+            .sensoryFeedback(.tick, trigger: addSetTick)
+            .onAppear { rowsRevealed = true }
         }
     }
 
@@ -82,12 +109,17 @@ struct BlockEditor: View {
             Text(label).font(.subheadline.weight(.bold).monospacedDigit()).frame(width: 24)
                 .foregroundStyle(set.isWarmup ? .tertiary : .secondary)
             ForEach(metrics, id: \.self) { metric in
-                let isSelected = selected == cell(metric)
-                let value = WorkoutDetailView.number(set.value(metric) ?? 0)
+                let targetCell = cell(metric)
+                let isSelected = selected == targetCell
+                let numeric = set.value(metric) ?? 0
+                let value = WorkoutDetailView.number(numeric)
                 let unit = SetRow.units[metric] ?? metric
-                Button { withAnimation(.tap) { selected = isSelected ? nil : cell(metric) } } label: {
+                Button { withAnimation(.tap) { selected = isSelected ? nil : targetCell } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(value).font(.title3.weight(.bold).monospacedDigit())
+                        Text(value)
+                            .font(.title3.weight(.bold).monospacedDigit())
+                            .contentTransition(reduceMotion ? .identity : .numericText(value: numeric))
+                            .animation(reduceMotion ? nil : .tap, value: numeric)
                         Text(unit).font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -96,15 +128,17 @@ struct BlockEditor: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .modifier(OptionalZoomSource(id: Self.cellZoomID(targetCell), namespace: zoomNamespace))
                 .accessibilityIdentifier(id(metric))
                 .accessibilityLabel("\(value) \(unit)")
                 .accessibilityHint("\(name), \(set.isWarmup ? "warm-up" : "set \(label)")")
             }
             if metrics.count == 1 {
                 // FIT-81: tap to add a load ("bodyweight" until one's set; back to 0 is bodyweight again).
-                let isSelected = selected == cell(load)
+                let targetCell = cell(load)
+                let isSelected = selected == targetCell
                 let text = isSelected ? "0 \(SetRow.units[load] ?? "lb")" : weighted ? "add weight" : "bodyweight"
-                Button { withAnimation(.tap) { selected = isSelected ? nil : cell(load) } } label: {
+                Button { withAnimation(.tap) { selected = isSelected ? nil : targetCell } } label: {
                     Text(text).font(.subheadline).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(isSelected ? Color.primary.opacity(0.12) : .clear, in: .rect(cornerRadius: 12))
@@ -112,6 +146,7 @@ struct BlockEditor: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .modifier(OptionalZoomSource(id: Self.cellZoomID(targetCell), namespace: zoomNamespace))
                 .accessibilityIdentifier(id(load))
                 .accessibilityLabel(text)
                 .accessibilityHint("Adds a weight")
@@ -151,20 +186,26 @@ struct BlockEditor: View {
         return HStack(spacing: 8) {
             Menu {
                 if index + 1 < session.blocks.count {
-                    Button("Superset with \(SessionPlan.letter(index + 1))", systemImage: "link") { withAnimation(.settle) { selected = nil; session.group(index) } }
+                    Button("Superset with \(SessionPlan.letter(index + 1))", systemImage: "link") { withMotion(.settle) { selected = nil; session.group(index) } }
                 }
                 if block.isGroup {
-                    Button("Ungroup", systemImage: "square.split.1x2") { withAnimation(.settle) { selected = nil; session.ungroup(index) } }
+                    Button("Ungroup", systemImage: "square.split.1x2") { withMotion(.settle) { selected = nil; session.ungroup(index) } }
                 }
                 if index > 0 {
-                    Button("Move up", systemImage: "arrow.up") { withAnimation(.settle) { selected = nil; session.move(block: index, by: -1) } }
+                    Button("Move up", systemImage: "arrow.up") {
+                        onMoved?(index, index - 1)
+                        withMotion(.settle) { selected = nil; session.move(block: index, by: -1) }
+                    }
                 }
                 if index + 1 < session.blocks.count {
-                    Button("Move down", systemImage: "arrow.down") { withAnimation(.settle) { selected = nil; session.move(block: index, by: 1) } }
+                    Button("Move down", systemImage: "arrow.down") {
+                        onMoved?(index, index + 1)
+                        withMotion(.settle) { selected = nil; session.move(block: index, by: 1) }
+                    }
                 }
                 if block.rounds > 1 {
                     Button(block.isGroup ? "Remove last round" : "Remove last set", systemImage: "minus") {
-                        withAnimation(.settle) { selected = nil; session.removeSet(block: index) }
+                        withMotion(.settle) { selected = nil; session.removeSet(block: index) }
                     }
                 }
                 // FIT-75: how to do it, for exercises the model picked that you may not know.
@@ -178,7 +219,7 @@ struct BlockEditor: View {
                 Divider()
                 ForEach(Array(block.movements.enumerated()), id: \.element.id) { m, movement in
                     Button("Remove \(names[movement.exercise] ?? movement.exercise)", systemImage: "trash", role: .destructive) {
-                        withAnimation(.settle) { selected = nil; session.remove(block: index, movement: m) }
+                        withMotion(.settle) { selected = nil; session.remove(block: index, movement: m) }
                     }
                 }
             } label: {
@@ -194,14 +235,17 @@ struct BlockEditor: View {
                         Button("Swap \(names[movement.exercise] ?? movement.exercise)") { onSwap(index, m, movement.exercise) }
                     }
                 } label: { capsule("Swap", fill) }
+                .modifier(OptionalZoomSource(id: "swap-\(index)", namespace: zoomNamespace))
                 .accessibilityIdentifier("session.swap")
             } else if let movement = block.movements.first {
                 Button { onSwap(index, 0, movement.exercise) } label: { capsule("Swap", fill) }
                     .buttonStyle(.plain)
+                    .modifier(OptionalZoomSource(id: "swap-\(index)", namespace: zoomNamespace))
                     .accessibilityIdentifier("session.swap")
             }
             Button {
-                withAnimation(.settle) { session.addSet(block: index) }
+                addSetTick += 1
+                withMotion(.settle) { session.addSet(block: index) }
             } label: { capsule(block.isGroup ? "+ Round" : "+ Set", fill) }
             .buttonStyle(.plain)
             .accessibilityIdentifier("session.addSet")
@@ -215,11 +259,17 @@ struct BlockEditor: View {
     }
 }
 
-/// TKL-753: the thumb stepper for the number `selected` names: ± by its step, Done, and Apply to remaining sets.
+/// TKL-753 + TKL-935 (D2): the thumb stepper for the number `selected` names: ± by its step with directional digit
+/// roll and subtle scale bump, Done, and Apply to remaining sets.
 struct SetStepper: View {
     @Binding var session: SessionPlan
     @Binding var selected: BlockEditor.Cell?
     let names: [String: String]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var countsDown = false
+    @State private var bump = 0
+    @State private var applyTap = 0
 
     var body: some View {
         if let cell = selected, session.blocks.indices.contains(cell.block),
@@ -228,6 +278,8 @@ struct SetStepper: View {
             let movement = session.blocks[cell.block].movements[cell.movement]
             let set = movement.sets[cell.set]
             let number = movement.sets[..<cell.set].filter { !$0.isWarmup }.count + 1
+            let current = set.value(cell.metric) ?? 0
+            let reduced = reduceMotion
             VStack(spacing: 12) {
                 HStack {
                     Text("\(names[movement.exercise] ?? movement.exercise) · \(set.isWarmup ? "warm-up" : "set \(number)") · \(WorkoutDetailView.label(cell.metric).lowercased())")
@@ -239,17 +291,26 @@ struct SetStepper: View {
                 HStack(spacing: 16) {
                     stepButton("minus", cell, -WorkoutDetailView.step(cell.metric)).accessibilityIdentifier("stepper.minus")
                     VStack(spacing: 0) {
-                        Text(WorkoutDetailView.number(set.value(cell.metric) ?? 0))
+                        Text(WorkoutDetailView.number(current))
                             .font(.display(48, weight: .bold).monospacedDigit())
-                            .contentTransition(.numericText(value: set.value(cell.metric) ?? 0))
+                            .contentTransition(reduced ? .identity : .numericText(countsDown: countsDown))
+                            .keyframeAnimator(initialValue: 1.0, trigger: bump) { content, scale in
+                                content.scaleEffect(reduced ? 1.0 : scale)
+                            } keyframes: { _ in
+                                KeyframeTrack {
+                                    SpringKeyframe(1.04, duration: 0.1)
+                                    SpringKeyframe(1.0, duration: 0.18)
+                                }
+                            }
                         Text(SetRow.units[cell.metric] ?? "").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     stepButton("plus", cell, WorkoutDetailView.step(cell.metric)).accessibilityIdentifier("stepper.plus")
                 }
                 Button {
-                    withAnimation(.settle) {
-                        session.set(cell.metric, to: set.value(cell.metric) ?? 0, block: cell.block, movement: cell.movement,
+                    applyTap += 1
+                    withMotion(.settle) {
+                        session.set(cell.metric, to: current, block: cell.block, movement: cell.movement,
                                     set: cell.set, remaining: true)
                         selected = nil
                     }
@@ -257,17 +318,20 @@ struct SetStepper: View {
                     Text("Apply to remaining sets").font(.headline).frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle(radius: 14))
+                .buttonBorderShape(.roundedRectangle(radius: 12))
                 .accessibilityIdentifier("stepper.apply")
             }
             .padding(16)
+            .sensoryFeedback(.tap, trigger: applyTap)
         }
     }
 
     private func stepButton(_ symbol: String, _ cell: BlockEditor.Cell, _ delta: Double) -> some View {
         Button {
             let current = session.blocks[cell.block].movements[cell.movement].sets[cell.set].value(cell.metric) ?? 0
-            withAnimation(.settle) {
+            countsDown = delta < 0
+            bump += 1
+            withAnimation(reduceMotion ? nil : .tap) {
                 session.set(cell.metric, to: max(0, current + delta), block: cell.block, movement: cell.movement,
                             set: cell.set, remaining: false)
             }
@@ -276,8 +340,22 @@ struct SetStepper: View {
                 .background(Color.fill, in: .circle)
         }
         .buttonStyle(.plain)
+        .buttonRepeatBehavior(.enabled)
         .accessibilityLabel(delta < 0 ? "Less" : "More")
-        .sensoryFeedback(.tick, trigger: session.blocks[cell.block].movements[cell.movement].sets[cell.set].value(cell.metric))
+        .sensoryFeedback(.tick, trigger: bump)
+    }
+}
+
+private struct OptionalZoomSource: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
+        }
     }
 }
 
@@ -301,6 +379,7 @@ private struct SwipeToDelete: ViewModifier {
                             .background(Color.red, in: .rect(cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(label)
                     .accessibilityHidden(true)
                 }
             }

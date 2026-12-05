@@ -212,22 +212,57 @@ struct PhaseBars: View {
     var phases = true
     /// TKL-935: how the bars arrive; nil shows them grown.
     var growth: PhaseBarGrowth? = PhaseBarGrowth()
+    /// TKL-935 (P2): fractional week index while swiping the week deck, so the selected bar interpolates live.
+    var scrubProgress: CGFloat? = nil
+    /// TKL-935 (P3): pulses the target bar when WholeProgramSheet dismisses into it.
+    var pulsedWeek: Int? = nil
+    var pulseTrigger: Int = 0
+    /// TKL-935 (P3): optional namespace so each bar can act as a matchedTransitionSource for WholeProgramSheet.
+    var zoomNamespace: Namespace.ID? = nil
+    /// TKL-935 (P6): week whose travel glyph just arrived on an arc (hidden while flying, bounces on land).
+    var flyingTravelWeek: Int? = nil
+    var travelBounceTrigger: Int = 0
     @State private var grown = false
+    @State private var dragging = false
+    @State private var barWidth: CGFloat = 0
+    @State private var scrubTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 3) {
+                let reduced = reduceMotion
                 ForEach(weeks.indices, id: \.self) { index in
                     let week = weeks[index]
+                    let lift = PhaseBarMotion.liftOffset(
+                        index: index,
+                        selected: selected,
+                        scrubProgress: scrubProgress,
+                        dragging: dragging,
+                        reduceMotion: reduced
+                    )
+                    let isPulsed = pulsedWeek == index
                     VStack(spacing: 2) {
                         ZStack {
                             if index == current {
                                 Circle().fill(.secondary).frame(width: 4, height: 4)
                                     .scaleEffect(isGrown ? 1 : 0.2).opacity(isGrown ? 1 : 0)
                                     .animation(animation { $0.dot(count: weeks.count) }, value: grown)
+                            } else {
+                                let showTravel = week.travel && flyingTravelWeek != index
+                                Text(showTravel ? "✈︎" : " ")
+                                    .font(.system(size: 9)) // ui-score: allow dynamic-type: glyph sized to its fixed frame
+                                    .foregroundStyle(Plate.current.mark)
+                                    .keyframeAnimator(initialValue: 1.0, trigger: travelBounceTrigger) { content, scale in
+                                        content.scaleEffect(showTravel && !reduced ? scale : 1)
+                                    } keyframes: { _ in
+                                        KeyframeTrack {
+                                            SpringKeyframe(1.6, duration: 0.14)
+                                            SpringKeyframe(1.0, duration: 0.26)
+                                        }
+                                    }
+                                    .bankTarget("travel-\(index)")
                             }
-                            else { Text(week.travel ? "✈︎" : " ").font(.system(size: 9)).foregroundStyle(.secondary) } // ui-score: allow dynamic-type: glyph sized to its fixed frame
                         }
                         .frame(height: 11)
                         RoundedRectangle(cornerRadius: 3) // ui-score: allow radius-scale: a bar in a small bar chart
@@ -236,10 +271,20 @@ struct PhaseBars: View {
                             // Grows up from the baseline, each a beat after the one on its left.
                             .scaleEffect(x: 1, y: isGrown ? 1 : 0.02, anchor: .bottom)
                             .animation(animation { $0.bar(index, deload: week.kind == .deload) }, value: grown)
+                            .keyframeAnimator(initialValue: 1.0, trigger: isPulsed ? pulseTrigger : 0) { content, scale in
+                                content.scaleEffect(x: isPulsed && !reduced ? scale : 1, y: 1, anchor: .bottom)
+                            } keyframes: { _ in
+                                KeyframeTrack {
+                                    SpringKeyframe(1.45, duration: 0.14)
+                                    SpringKeyframe(1.0, duration: 0.28)
+                                }
+                            }
+                            .offset(y: lift)
+                            .animation(reduceMotion ? nil : .tap, value: lift)
+                            .modifier(BarZoomSource(id: "weekBar-\(index)", namespace: zoomNamespace))
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(.rect)
-                    .onTapGesture { tap?(index) }
                     .accessibilityElement()
                     .accessibilityLabel("Week \(index + 1)" + (week.kind == .deload ? ", deload" : week.kind == .test ? ", test" : "")
                         + (week.travel ? ", travel" : "") + (index == current ? ", this week" : ""))
@@ -247,7 +292,32 @@ struct PhaseBars: View {
                     .accessibilityAddTraits(index == selected ? .isSelected : [])
                 }
             }
-            .frame(height: 42, alignment: .bottom)
+            .frame(height: 46, alignment: .bottom)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+            .contentShape(.rect)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard let tap, !weeks.isEmpty else { return }
+                        dragging = true
+                        let index = PhaseBarMotion.barIndex(at: value.location.x, width: barWidth, count: weeks.count)
+                        if index != selected {
+                            scrubTick += 1
+                            tap(index)
+                        }
+                    }
+                    .onEnded { value in
+                        defer { dragging = false }
+                        guard let tap, !weeks.isEmpty else { return }
+                        let index = PhaseBarMotion.barIndex(at: value.location.x, width: barWidth, count: weeks.count)
+                        if index != selected {
+                            scrubTick += 1
+                            tap(index)
+                        }
+                    },
+                including: tap == nil ? .none : .all
+            )
+            .sensoryFeedback(.tick, trigger: scrubTick)
             .onAppear { grown = true }
             // Sized by its text, so a larger text size pushes what's below down instead of running under it.
             if phases { phaseLabels }
@@ -293,9 +363,25 @@ struct PhaseBars: View {
 
     private func color(_ index: Int) -> Color {
         let week = weeks[index]
-        guard let selected else { return week.kind == .deload ? Color(.quaternaryLabel) : Color.primary.opacity(week.phase == .base ? 0.45 : week.phase == .build ? 0.7 : 1) }
-        if index == selected { return .primary }
+        guard selected != nil || scrubProgress != nil else {
+            return week.kind == .deload ? Color(.quaternaryLabel) : Color.primary.opacity(week.phase == .base ? 0.45 : week.phase == .build ? 0.7 : 1)
+        }
+        let weight = PhaseBarMotion.highlightWeight(index: index, selected: selected, scrubProgress: scrubProgress)
+        if weight > 0.5 { return Plate.current.accent }
         return week.kind == .deload ? Color(.quaternaryLabel) : Color(.tertiaryLabel)
+    }
+}
+
+private struct BarZoomSource: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
+        }
     }
 }
 

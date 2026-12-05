@@ -19,6 +19,8 @@ struct SwipeDeck<Card: View>: View {
     var swiped: (Int, CardSwipe) -> Int? = { _, _ in nil }
     /// FIT-453: told when a card moves sideways, so a button on the card can ignore the touch that swiped it.
     var gate: SwipeGate?
+    /// TKL-935 (P2): reports fractional page position while dragging sideways (nil at rest), so PhaseBars interpolate live.
+    var onDragProgress: ((CGFloat?) -> Void)? = nil
     @ViewBuilder let card: (Int) -> Card
 
     @State private var drag = CGSize.zero
@@ -103,6 +105,10 @@ struct SwipeDeck<Card: View>: View {
                 travel = axis == .horizontal ? CGSize(width: t.width, height: 0) : CGSize(width: 0, height: t.height)
                 drag = axis == .horizontal ? CGSize(width: resist(t.width, allowed: t.width < 0 ? index < count - 1 : index > 0), height: 0)
                     : CGSize(width: 0, height: pull(t.height))
+                if axis == .horizontal, size.width > 0 {
+                    let frac = CGFloat(index) - drag.width / size.width
+                    onDragProgress?(min(max(frac, 0), CGFloat(max(0, count - 1))))
+                }
             }
             .onEnded { value in
                 defer { axis = nil }
@@ -128,6 +134,7 @@ struct SwipeDeck<Card: View>: View {
     }
 
     private func settle() {
+        onDragProgress?(nil)
         withMotion(.throw) {
             drag = .zero
             travel = .zero
@@ -163,6 +170,7 @@ struct SwipeDeck<Card: View>: View {
                 drag = .zero
                 travel = .zero
             }
+            onDragProgress?(nil)
             throwing = false
         }
     }

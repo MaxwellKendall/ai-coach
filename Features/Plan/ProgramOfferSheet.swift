@@ -12,23 +12,47 @@ struct ProgramOfferSheet: View {
 
     @State private var working: Bool?
     @State private var failure: String?
+    @State private var noteRevealed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
     var body: some View {
         let names = Dictionary(templates.map { ($0.slug, $0.name) }, uniquingKeysWith: { first, _ in first })
         let coach = offer.coachName ?? "Your coach"
+        let lines = ProgramOfferMotion.noteLines(offer.note)
+        let previewWeeks = ProgramPlan.weeks(count: max(1, offer.weeks), deloadEvery: 4, travel: [])
+        let barsLead: TimeInterval = reduceMotion ? 0 : (lines.isEmpty ? 0.15 : ProgramOfferMotion.lineDelay(index: lines.count, reduceMotion: false))
         NavigationStack {
             List {
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("\(coach) sent you a \(offer.weeks)-week program").font(.title2.bold())
                         if let start = offer.startDate {
                             Text("Starts \(start.formatted(.dateTime.weekday(.wide).month(.wide).day()))").foregroundStyle(.secondary)
                         }
-                        if !offer.note.isEmpty {
-                            Text("“\(offer.note)”").padding(.top, 4)
+                        if !lines.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                                    let shown = index == 0 ? "“\(line)" : line
+                                    let text = index == lines.count - 1 ? "\(shown)”" : shown
+                                    Text(text)
+                                        .opacity(noteRevealed || reduceMotion ? 1 : 0)
+                                        .offset(y: noteRevealed || reduceMotion ? 0 : 6)
+                                        .animation(
+                                            reduceMotion ? nil : .reveal.delay(ProgramOfferMotion.lineDelay(index: index, reduceMotion: reduceMotion)),
+                                            value: noteRevealed
+                                        )
+                                }
+                            }
+                            .padding(.top, 4)
                         }
+                        PhaseBars(
+                            weeks: previewWeeks,
+                            phases: false,
+                            growth: PhaseBarGrowth(lead: barsLead)
+                        )
+                        .padding(.top, 8)
                         if offer.addPerWeek > 0 {
                             Text("Main lifts go up \(Coach.number(offer.addPerWeek)) lb a week.").font(.footnote).foregroundStyle(.secondary)
                         }
@@ -64,6 +88,7 @@ struct ProgramOfferSheet: View {
             .navigationTitle("From \(coach)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Later") { dismiss() } } }
+            .onAppear { noteRevealed = true }
         }
     }
 

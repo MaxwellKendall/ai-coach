@@ -22,6 +22,13 @@ struct TodayScreen: View {
     /// and with it the pages and the week's planning.
     @State private var today = Calendar.current.startOfDay(for: .now)
     @State private var day: Int?
+    /// TKL-935 (T1, T2): continuous paging position (0...6) for the strip's ink circle, and day push direction.
+    @State private var scrollFraction: CGFloat?
+    @State private var dayForward = true
+    @State private var prevCheckedCount = 0
+    /// TKL-935 (T10): dots gliding across the week strip right after MoveSheet applies.
+    @State private var movingDots: [MovingDot] = []
+    @State private var movingDotsProgress: CGFloat = 0
     /// FIT-340: the whole conversation with the coach, open.
     @State private var conversing = false
     /// FIT-332: the Sunday of the week shown.
@@ -43,6 +50,7 @@ struct TodayScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var workoutTransition
     @Namespace private var celebrationTransition
+    @Namespace private var runTransition
     @State private var live: WorkoutDraft?
     @State private var tracking: RunTarget?
     @State private var you = false
@@ -136,10 +144,12 @@ struct TodayScreen: View {
     private func go(to sunday: Date) {
         guard sunday != shownWeek else { return }
         let picked = day ?? todayPos
+        let nextDay = sunday == week[0] ? todayPos : picked
         forward = sunday > shownWeek
         withAnimation(.settle) {
             shownWeek = sunday
-            day = sunday == week[0] ? todayPos : picked
+            day = nextDay
+            scrollFraction = CGFloat(nextDay)
         }
     }
 
@@ -147,6 +157,7 @@ struct TodayScreen: View {
     private func goToday() {
         shownWeek = week[0]
         day = todayPos
+        scrollFraction = CGFloat(todayPos)
     }
 
     /// FIT-201: coached, with no session planned from this Monday on.
@@ -185,6 +196,18 @@ struct TodayScreen: View {
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $day)
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: CGFloat.self) { geo in
+                guard geo.containerSize.width > 0 else { return CGFloat(day ?? todayPos) }
+                return geo.contentOffset.x / geo.containerSize.width
+            } action: { _, newFraction in
+                scrollFraction = newFraction
+            }
+            .onChange(of: day) { old, new in
+                if let old, let new, old != new {
+                    dayForward = new > old
+                }
+            }
+            .sensoryFeedback(.tick, trigger: day)
         }
         // TKL-802: the today widget's Start (here, not lower: the chain below is at the type checker's limit).
         .onChange(of: Navigator.shared.startToday, initial: true) { _, wanted in if wanted { startFromWidget() } }
@@ -282,8 +305,11 @@ struct TodayScreen: View {
                                    recap: Recap.make(review, profile: profiles.first, wins: allWins, sessions: programSessions))
             }
         }
-        // FIT-185: run mode, for a run today, planned or not.
-        .fullScreenCover(item: $tracking) { target in RunModeView(planned: target.planned) }
+        // FIT-185: run mode, for a run today, planned or not. TKL-935 (T8): zooms from Start the run.
+        .fullScreenCover(item: $tracking) { target in
+            RunModeView(planned: target.planned)
+                .zoomNavigation(sourceID: "runStart", in: runTransition)
+        }
         .fullScreenCover(item: $live, onDismiss: celebrate) { draft in
             WorkoutModeView(
                 draft: draft,
@@ -400,10 +426,19 @@ struct TodayScreen: View {
     /// brought back), and a coached client's actions. One header for every page.
     private func header(_ days: [Date], cards: [DayCard]) -> some View {
         let shown = min(day ?? todayPos, days.count - 1)
+        let titleKey = "\(shownWeek.timeIntervalSinceReferenceDate)-\(shown)"
         return VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .firstTextBaseline) {
-                Text(Self.dayName(days[shown])).font(.display(34)).contentTransition(.opacity)
-                    .animation(.settle, value: shown)
+                // TKL-935 (T2): the day name pushes in the scroll direction (crossfade under Reduce Motion).
+                ZStack(alignment: .leading) {
+                    Text(Self.dayName(days[shown]))
+                        .font(.display(34))
+                        .id(titleKey)
+                        .motionTransition(.push(from: dayForward ? .trailing : .leading))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .animation(.settle, value: titleKey)
                 Spacer()
                 // FIT-367: every message with the coach, beside the account, as a toolbar's buttons are.
                 if !pro.coaches.isEmpty {
@@ -449,47 +484,107 @@ struct TodayScreen: View {
     }
 
     /// The seven days from today: weekday, date, and a dot for a session (ring) or one done (filled). Today's date is in
-    /// the plate colour; the shown day is filled.
+    /// the plate colour; the shown day is filled by a single ink circle that follows the paging position continuously (T1).
     private func strip(_ days: [Date], cards: [DayCard], selected: Int) -> some View {
-        HStack(spacing: 0) {
-            ForEach(days.indices, id: \.self) { index in
-                let on = index == selected
-                let today = isToday(index)
-                Button { withAnimation(.settle) { day = index } } label: {
-                    VStack(spacing: 6) {
-                        Text(days[index].formatted(.dateTime.weekday(.narrow)))
-                            .font(.caption.weight(.semibold)).foregroundStyle(Color.inkMuted)
-                        Text(days[index].formatted(.dateTime.day()))
-                            .font(.body.weight(on || today ? .semibold : .regular)).monospacedDigit()
-                            .foregroundStyle(on ? Color(.systemBackground) : today ? Plate.current.mark : Color.ink)
-                            .frame(width: 36, height: 36)
-                            .background(on ? Color.ink : .clear, in: .circle)
-                        dot(cards[index])
+        let fraction = scrollFraction ?? CGFloat(selected)
+        let visualSelected = min(max(Int(fraction.rounded()), 0), max(0, days.count - 1))
+        return ZStack(alignment: .topLeading) {
+            // TKL-935 (T1): one ink circle behind the dates, stretching subtly while crossing between days.
+            GeometryReader { proxy in
+                let slotWidth = proxy.size.width / CGFloat(max(1, days.count))
+                let geom = TodayStripMotion.inkGeometry(
+                    fraction: fraction,
+                    slotWidth: slotWidth,
+                    circleSize: 36,
+                    days: days.count,
+                    reduceMotion: workoutReduceMotion
+                )
+                Capsule()
+                    .fill(Color.ink)
+                    .frame(width: geom.width, height: 36)
+                    .position(x: geom.centerX, y: 20 + 18)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            HStack(spacing: 0) {
+                ForEach(days.indices, id: \.self) { index in
+                    let on = index == visualSelected
+                    let today = isToday(index)
+                    Button {
+                        dayForward = index >= selected
+                        withMotion(.settle) {
+                            day = index
+                            scrollFraction = CGFloat(index)
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Text(days[index].formatted(.dateTime.weekday(.narrow)))
+                                .font(.caption.weight(.semibold)).foregroundStyle(Color.inkMuted)
+                                .frame(height: 14)
+                            Text(days[index].formatted(.dateTime.day()))
+                                .font(.body.weight(on || today ? .semibold : .regular)).monospacedDigit()
+                                .foregroundStyle(on ? Color(.systemBackground) : today ? Plate.current.mark : Color.ink)
+                                .frame(width: 36, height: 36)
+                            dot(cards[index])
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(.rect)
                     }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Self.dayName(days[index]))
+                    .accessibilityIdentifier(today ? "today.currentDay" : "today.otherDay")
+                    .accessibilityAddTraits(index == selected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Self.dayName(days[index]))
-                .accessibilityIdentifier(today ? "today.currentDay" : "today.otherDay")
-                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+
+            // TKL-935 (T10): after MoveSheet applies, ghost dots glide across the strip to their new days.
+            if !movingDots.isEmpty {
+                GeometryReader { proxy in
+                    let slotWidth = proxy.size.width / CGFloat(max(1, days.count))
+                    ForEach(movingDots) { dot in
+                        let startX = (CGFloat(dot.from) + 0.5) * slotWidth
+                        let endX = (CGFloat(dot.to) + 0.5) * slotWidth
+                        let x = startX + (endX - startX) * movingDotsProgress
+                        let arcY = -sin(movingDotsProgress * .pi) * 8
+                        Circle()
+                            .strokeBorder(Color.ink, lineWidth: 1.5)
+                            .background(Circle().fill(Color.canvas))
+                            .frame(width: 5, height: 5)
+                            .position(x: x, y: 64.5 + arcY)
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         // Seven dates across the width: past the largest standard size they'd truncate, as Calendar's strip caps them.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
+    /// TKL-935 (T1): a saved session fills its dot like ink from inside the ring.
     @ViewBuilder private func dot(_ card: DayCard) -> some View {
         let done = Self.isDone(card)
-        Group {
-            switch card {
-            case .done: Circle().fill(Color.ink).frame(width: 5, height: 5)
-            case .plan: Circle().strokeBorder(Color.ink, lineWidth: 1.5).frame(width: 5, height: 5)
-            case .rest: Color.clear.frame(width: 5, height: 5)
+        let reduced = workoutReduceMotion
+        let hasSession: Bool = switch card {
+        case .done, .plan: true
+        case .rest: false
+        }
+        ZStack {
+            if hasSession {
+                Circle().strokeBorder(Color.ink, lineWidth: 1.5)
+                Circle()
+                    .fill(Color.ink)
+                    .scaleEffect(done ? 1 : 0.01)
+                    .opacity(done ? 1 : 0)
+                    .animation(reduced ? nil : .settle, value: done)
+            } else {
+                Color.clear
             }
         }
+        .frame(width: 5, height: 5)
         .keyframeAnimator(initialValue: 1.0, trigger: done) { content, scale in
-            content.scaleEffect(done && !workoutReduceMotion ? scale : 1.0)
+            content.scaleEffect(done && !reduced ? scale : 1.0)
         } keyframes: { _ in
             KeyframeTrack {
                 SpringKeyframe(1.8, duration: 0.14)
@@ -554,10 +649,23 @@ struct TodayScreen: View {
         return last
     }
 
+    /// FIT-344: the weekly check-in entry logged this week, if any.
+    private var weeklyEntry: LogEntry? {
+        entries.last { $0.kind == .checkin && $0.timestamp >= Week.start(of: .now) }
+    }
+
     /// FIT-344: the weekly check-in is due: the coach's day or after, this week, and not done yet.
     private var weeklyDue: Bool {
-        let done = entries.contains { $0.kind == .checkin && $0.timestamp >= Week.start(of: .now) }
-        return WeeklyCheckIn.isDue(profiles.first?.checkInDay ?? WeeklyCheckIn.defaultDay, today: .now, done: done)
+        WeeklyCheckIn.isDue(profiles.first?.checkInDay ?? WeeklyCheckIn.defaultDay, today: .now, done: weeklyEntry != nil)
+    }
+
+    /// TKL-935 (T11): summary of this week's check-in ratings so values roll into the card after WeeklyCheckInSheet saves.
+    private var weeklySummary: String {
+        guard let entry = weeklyEntry else { return "" }
+        let values = Dictionary(entry.measurements.map { ($0.metric, $0.value) }, uniquingKeysWith: { _, b in b })
+        return WeeklyCheckIn.ratings.compactMap { rating in
+            values[rating.metric].map { "\(rating.name) \(Int($0.rounded()))" }
+        }.joined(separator: " · ")
     }
 
     /// A check-in sheet's day.
@@ -566,19 +674,24 @@ struct TodayScreen: View {
         var id: Date { day }
     }
 
-    /// FIT-367: a coached client's weekly check-in, due today: a card over the session, as the week's review is.
+    /// FIT-367 + TKL-935 (T11): a coached client's weekly check-in: ring fills and values roll in once completed.
     private var weeklyCard: some View {
-        Button { weekly = true } label: {
+        let done = weeklyEntry != nil
+        let summary = weeklySummary
+        return Button { weekly = true } label: {
             HStack(spacing: 14) {
                 // Accessibility sizes keep the words and their width: no glyph, and the title alone.
                 if !typeSize.isAccessibilitySize {
-                    Image(systemName: "list.clipboard").font(.title3).foregroundStyle(Plate.current.mark).frame(width: 28)
+                    CheckInRing(filled: done, reduceMotion: workoutReduceMotion)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Weekly check-in").font(.headline)
-                    if !typeSize.isAccessibilitySize {
-                        Text("A few questions from \(pro.coaches.first?.name ?? "your coach") about your week")
-                            .font(.subheadline).foregroundStyle(Color.inkMuted).fixedSize(horizontal: false, vertical: true)
+                    Text(done ? "Weekly check-in saved" : "Weekly check-in").font(.headline)
+                    if !typeSize.isAccessibilitySize || done {
+                        Text(done && !summary.isEmpty ? summary : "A few questions from \(pro.coaches.first?.name ?? "your coach") about your week")
+                            .font(.subheadline).foregroundStyle(Color.inkMuted)
+                            .contentTransition(workoutReduceMotion ? .opacity : .numericText())
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 0)
@@ -590,10 +703,12 @@ struct TodayScreen: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .animation(workoutReduceMotion ? nil : .settle, value: summary)
+        .sensoryFeedback(.tick, trigger: summary) { _, new in !new.isEmpty }
     }
 
-    /// FIT-204, FIT-367: the day's check-in for the coach (weight, sleep and a note) as one row under the day, saying
-    /// what it said once there is one. Any day up to today (FIT-345).
+    /// FIT-204, FIT-367 + TKL-935 (T11): the day's check-in for the coach (weight, sleep and a note) as one row under
+    /// the day; values roll into the row and its ring fills once saved.
     private func checkInRow(_ day: Date) -> some View {
         let rows = entries.filter { ($0.kind == .bodyweight || $0.kind == .sleep) && Calendar.current.isDate($0.timestamp, inSameDayAs: day) }
         let values = CheckIn.values(rows)
@@ -601,14 +716,15 @@ struct TodayScreen: View {
         return Button { checkingIn = CheckInDay(day: day) } label: {
             HStack(spacing: 14) {
                 if !typeSize.isAccessibilitySize {
-                    Image(systemName: said.isEmpty ? "plus.circle" : "checkmark.circle.fill").font(.title3)
-                        .foregroundStyle(said.isEmpty ? Plate.current.mark : Color.good).frame(width: 28)
+                    CheckInRing(filled: !said.isEmpty, reduceMotion: workoutReduceMotion)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(said.isEmpty ? "Check in" : "Checked in").font(.headline)
                     if !typeSize.isAccessibilitySize || !said.isEmpty {
                         Text(said.isEmpty ? "Weight, sleep or a note for \(pro.coaches.first?.name ?? "your coach")" : said)
                             .font(.subheadline).foregroundStyle(Color.inkMuted).lineLimit(2)
+                            .monospacedDigit()
+                            .contentTransition(workoutReduceMotion ? .opacity : .numericText())
                     }
                 }
                 Spacer(minLength: 0)
@@ -620,6 +736,8 @@ struct TodayScreen: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .animation(workoutReduceMotion ? nil : .settle, value: said)
+        .sensoryFeedback(.tick, trigger: said) { _, new in !new.isEmpty }
     }
 
     /// "Today", "Tomorrow", then the weekday.
@@ -767,7 +885,10 @@ struct TodayScreen: View {
                 if !checked.isEmpty {
                     Button { sheet = .feel(plan) } label: {
                         HStack {
-                            Text("\(checked.count) of \(plan.session.blocks.count) done").font(.headline)
+                            Text("\(checked.count) of \(plan.session.blocks.count) done")
+                                .font(.headline)
+                                .monospacedDigit()
+                                .contentTransition(workoutReduceMotion ? .identity : .numericText(countsDown: checked.count < prevCheckedCount))
                             Spacer()
                             Text("Save workout").font(.headline).padding(.horizontal, 16).padding(.vertical, 10)
                                 .foregroundStyle(Plate.current.onAccent).background(.tint, in: .rect(cornerRadius: 12))
@@ -777,6 +898,7 @@ struct TodayScreen: View {
                     }
                     .buttonStyle(.plain)
                     .matchedTransitionSource(id: "saveBar", in: celebrationTransition)
+                    .motionTransition(.move(edge: .bottom).combined(with: .opacity))
                     .accessibilityIdentifier("today.save")
                 } else {
                     // A planned run comes first: run mode tracks it and saves it to Apple Health. Lifts beside it are checked off or started below.
@@ -819,11 +941,15 @@ struct TodayScreen: View {
                 }
             }
         }
+        .animation(.settle, value: checked.isEmpty)
+        .animation(.tap, value: checked.count)
+        .onChange(of: checked.count) { old, _ in prevCheckedCount = old }
     }
 
     /// One day: the session (scrolling on its own when it's long), then that day's actions, the only footer.
     private func page(_ card: DayCard, day: Date, index: Int, week weekCards: [DayCard], todayPlan: DayCard.Planned?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let plainRest = isPlainRest(card, day: day)
+        return VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // FIT-8: the week's review is the first thing on its last day.
@@ -831,7 +957,7 @@ struct TodayScreen: View {
                         let report = weekReport()
                         WeekReviewCard(report: report) { review = report }
                     }
-                    if isToday(index), !pro.coaches.isEmpty, weeklyDue { weeklyCard }
+                    if isToday(index), !pro.coaches.isEmpty, (weeklyDue || weeklyEntry != nil) { weeklyCard }
                     if isToday(index), let done = finishedProgram {
                         ProgramDoneCard(
                             finished: done,
@@ -852,6 +978,11 @@ struct TodayScreen: View {
                         .animation(.reveal.speed(0.6), value: planning)
                         .padding(.horizontal, 20).padding(.vertical, Self.isList(card) && !planning ? 4 : 20)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .background {
+                            if plainRest {
+                                RestDayMesh().clipShape(.rect(cornerRadius: 24))
+                            }
+                        }
                         .cardBackground()
                     if !pro.coaches.isEmpty, day <= Calendar.current.startOfDay(for: .now) { checkInRow(day) }
                 }
@@ -959,8 +1090,10 @@ struct TodayScreen: View {
         let anchor = editUndo?.anchor ?? Planner.Anchor(items)
         let undo = Toast(text: "Saved") { [context, templates] in
             guard let edit = editUndo else { return }
-            _ = Planner.save(edit.base, over: edit.items, templates: templates, in: context, anchor: edit.anchor)
-            editUndo = nil
+            withMotion(.settle) {
+                _ = Planner.save(edit.base, over: edit.items, templates: templates, in: context, anchor: edit.anchor)
+                editUndo = nil
+            }
         }
         editUndo = EditUndo(base: base, items: written, anchor: anchor, toast: undo.id)
         withAnimation { toast = undo }
@@ -1019,11 +1152,13 @@ struct TodayScreen: View {
     private func startRun(_ planned: PlannedActivity) -> some View {
         Button { tracking = RunTarget(planned: planned) } label: { Label("Start the run", systemImage: "figure.run") }
             .buttonStyle(.primary)
+            .matchedTransitionSource(id: "runStart", in: runTransition)
     }
 
     /// FIT-179: a run, planned or not, logged with its distance and time.
     private func runButton(_ title: String, _ planned: PlannedActivity?) -> some View {
         pill(title, "figure.run") { tracking = RunTarget(planned: planned) }
+            .matchedTransitionSource(id: "runStart", in: runTransition)
     }
 
     /// The card's secondary action: a full-width capsule on the card's grey.
@@ -1502,7 +1637,18 @@ struct TodayScreen: View {
         case .check(let entries): LogCheckSheet(entries: entries)
         case .propose(let proposal): ProposalSheet(proposal: proposal) { apply(proposal) }
         case .move:
-            MoveSheet { weekday in after { propose(.move(weekday: weekday), said: "") } }
+            let labels = moveSheetLabels
+            MoveSheet(
+                weekDays: week,
+                fromIndex: todayPos,
+                planned: labels,
+                previewShift: { target in
+                    movePreviewMapping(from: todayPos, to: target, plannedIndices: Array(labels.keys))
+                },
+                onApply: { weekday, moved in
+                    applyMove(to: weekday, moved: moved)
+                }
+            )
         case .logChoice(let items):
             LogChoiceSheet(hasToday: !lifting(items).isEmpty) { choice in
                 after {
@@ -1519,6 +1665,174 @@ struct TodayScreen: View {
                              names: Dictionary(templates.map { ($0.slug, $0.name) }, uniquingKeysWith: { first, _ in first }),
                              onSave: save)
         }
+    }
+
+    private func isPlainRest(_ card: DayCard, day: Date) -> Bool {
+        guard case .rest = card else { return false }
+        return !needsProgram && !notPlannedYet(day) && !awaitingCoach
+    }
+
+    /// TKL-935 (T10): short labels for this week's planned sessions, shown in MoveSheet's mini-week preview.
+    private var moveSheetLabels: [Int: String] {
+        let weekCards = cards(week)
+        let names = Dictionary(templates.map { ($0.slug, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var labels: [Int: String] = [:]
+        for index in weekCards.indices {
+            if case .plan(let plan) = weekCards[index] {
+                let firstLift = plan.session.blocks.first(where: { $0.rounds > 0 })?.movements.first?.exercise
+                let shortName = firstLift.map { TodayScreen.short(names[$0] ?? $0) } ?? plan.title
+                labels[index] = shortName.prefix(1).uppercased() + shortName.dropFirst()
+            }
+        }
+        return labels
+    }
+
+    /// Computes where each planned weekday lands using the real reschedule rules when a week plan exists.
+    private func movePreviewMapping(from source: Int, to target: Int, plannedIndices: [Int]) -> [Int: Int] {
+        guard let plan = thisWeeksPlan, let session = nextSession, let first = session.first else {
+            return MovePreview.shiftedSlots(from: source, to: target, planned: plannedIndices)
+        }
+        let calendar = Calendar.current
+        let day = Planner.workouts(plan, templates: templates).first { calendar.isDate($0.date, inSameDayAs: first.date) }?.date ?? first.date
+        let catalog = Planner.catalog(templates)
+        let bySlug = Dictionary(catalog.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
+        let time = calendar.dateComponents([.hour, .minute], from: day)
+        let dest = calendar.date(byAdding: DateComponents(day: target, hour: time.hour, minute: time.minute), to: Week.start(of: day))!
+        guard let result = Planner.adjust(plan, templates: templates, { week in
+            TrainingAdjuster.reschedule(week, from: day, to: dest) { bySlug[$0]?.pattern }
+        }) else {
+            return MovePreview.shiftedSlots(from: source, to: target, planned: plannedIndices)
+        }
+        let start = Week.start(of: day)
+        func offset(_ date: Date) -> Int {
+            min(6, max(0, calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: date)).day ?? 0))
+        }
+        var mapping: [Int: Int] = [:]
+        let beforeDays = Set(result.before.map { offset($0.date) }).sorted()
+        let afterDays = Set(result.after.map { offset($0.date) }).sorted()
+        mapping[source] = target
+        var used: Set<Int> = [target]
+        for dayIndex in beforeDays where dayIndex != source {
+            if afterDays.contains(dayIndex) && !used.contains(dayIndex) {
+                mapping[dayIndex] = dayIndex
+                used.insert(dayIndex)
+            } else if let shifted = afterDays.first(where: { !used.contains($0) }) {
+                mapping[dayIndex] = shifted
+                used.insert(shifted)
+            } else {
+                mapping[dayIndex] = dayIndex
+            }
+        }
+        return mapping
+    }
+
+    /// TKL-935 (T10): applies the chosen move (keeping existing planning rules intact) and glides the strip's dots.
+    private func applyMove(to weekday: Int, moved: [Int: Int]) {
+        let calendar = Calendar.current
+        let targetDate = calendar.date(byAdding: .day, value: weekday, to: week[0]) ?? .now
+        let targetName = targetDate.formatted(.dateTime.weekday(.wide))
+
+        if let plan = thisWeeksPlan, let session = nextSession, let first = session.first {
+            let day = Planner.workouts(plan, templates: templates).first { calendar.isDate($0.date, inSameDayAs: first.date) }?.date ?? first.date
+            let catalog = Planner.catalog(templates)
+            let bySlug = Dictionary(catalog.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
+            let time = calendar.dateComponents([.hour, .minute], from: day)
+            let dest = calendar.date(byAdding: DateComponents(day: weekday, hour: time.hour, minute: time.minute), to: Week.start(of: day))!
+            guard let result = Planner.adjust(plan, templates: templates, { week in
+                TrainingAdjuster.reschedule(week, from: day, to: dest) { bySlug[$0]?.pattern }
+            }) else {
+                message = "That day is within 48 hours of another session for the same muscles, so the plan can’t move it there."
+                return
+            }
+            let before = Planner.workouts(plan, templates: templates)
+            try? Planner.apply(result.past + result.after, to: plan, templates: templates, in: context)
+            animateStripDots(moved)
+            withAnimation(.settle) {
+                toast = Toast(text: "Moved to \(targetName)") { [context, templates] in
+                    withMotion(.settle) {
+                        try? Planner.apply(before, to: plan, templates: templates, in: context)
+                    }
+                }
+            }
+            return
+        }
+
+        // Coached / plan-less week fallback: shift each moved day's planned workouts directly with Undo.
+        let weekDates = week
+        var snapshots: [(PlannedActivity, Date)] = []
+        let plannedWorkouts = planned.filter { $0.kind == .workout && $0.date >= weekDates[0] && $0.date < calendar.date(byAdding: .day, value: 7, to: weekDates[0])! }
+        for item in plannedWorkouts {
+            let currentOffset = calendar.dateComponents([.day], from: weekDates[0], to: calendar.startOfDay(for: item.date)).day ?? 0
+            guard let destOffset = moved[currentOffset], destOffset != currentOffset else { continue }
+            snapshots.append((item, item.date))
+            let timeOfDay = item.date.timeIntervalSince(calendar.startOfDay(for: item.date))
+            item.date = weekDates[destOffset] + timeOfDay
+            item.updatedAt = .now
+        }
+        guard !snapshots.isEmpty else { return }
+        try? context.save()
+        animateStripDots(moved)
+        withAnimation(.settle) {
+            toast = Toast(text: "Moved to \(targetName)") { [context] in
+                withMotion(.settle) {
+                    for (item, date) in snapshots { item.date = date; item.updatedAt = .now }
+                    try? context.save()
+                }
+            }
+        }
+    }
+
+    private func animateStripDots(_ moved: [Int: Int]) {
+        guard !workoutReduceMotion else { return }
+        let flights = moved.compactMap { from, to -> MovingDot? in
+            from == to ? nil : MovingDot(from: from, to: to)
+        }
+        guard !flights.isEmpty else { return }
+        movingDots = flights
+        movingDotsProgress = 0
+        withAnimation(.settle, completionCriteria: .logicallyComplete) {
+            movingDotsProgress = 1
+        } completion: {
+            movingDots = []
+            movingDotsProgress = 0
+        }
+    }
+
+    private struct MovingDot: Identifiable {
+        let id = UUID()
+        let from: Int
+        let to: Int
+    }
+}
+
+/// TKL-935 (T11): circular progress ring for daily and weekly check-ins that fills on save and draws a check.
+private struct CheckInRing: View {
+    let filled: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.fill, lineWidth: 3.5)
+            Circle()
+                .trim(from: 0, to: filled ? 1 : 0)
+                .stroke(Plate.current.accent, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(reduceMotion ? nil : .reveal.delay(0.1), value: filled)
+            CheckmarkStroke()
+                .trim(from: 0, to: filled ? 1 : 0)
+                .stroke(Plate.current.mark, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                .frame(width: 14, height: 14)
+                .opacity(filled ? 1 : 0)
+                .animation(reduceMotion ? nil : .tap.delay(filled ? 0.22 : 0), value: filled)
+            Image(systemName: "plus")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Plate.current.mark)
+                .opacity(filled ? 0 : 1)
+                .animation(reduceMotion ? nil : .out, value: filled)
+        }
+        .frame(width: 34, height: 34)
+        .accessibilityHidden(true)
     }
 }
 

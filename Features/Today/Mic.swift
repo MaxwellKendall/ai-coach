@@ -235,25 +235,51 @@ struct Toast: Equatable {
 
 struct ToastView: View {
     @Binding var toast: Toast?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startedAt = Date.now
+    @State private var undoTap = 0
 
     var body: some View {
         if let current = toast {
+            let duration = ToastDrain.duration(hasUndo: current.undo != nil)
             HStack(spacing: 14) {
                 Text(current.text).lineLimit(1)
                 if let undo = current.undo {
-                    Button("Undo") { undo(); toast = nil }.fontWeight(.semibold)
+                    Button("Undo") {
+                        undoTap += 1
+                        withMotion(.settle) {
+                            undo()
+                            toast = nil
+                        }
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Plate.current.accent)
                 }
             }
             .font(.subheadline)
             .padding(.leading, 18).padding(.trailing, current.undo == nil ? 18 : 12)
             .frame(height: 44)
             .foregroundStyle(Color(.systemBackground))
-            .background(Color.primary, in: .capsule)
+            .background(Color.ink, in: .capsule)
+            .overlay(alignment: .bottomLeading) {
+                TimelineView(.animation(paused: reduceMotion)) { context in
+                    let fraction = reduceMotion ? 1.0 : ToastDrain.remaining(elapsed: context.date.timeIntervalSince(startedAt), duration: duration)
+                    Rectangle()
+                        .fill(Plate.current.accent)
+                        .frame(height: 3)
+                        .scaleEffect(x: fraction, y: 1, anchor: .leading)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .clipShape(.capsule)
             .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+            .sensoryFeedback(.tap, trigger: undoTap)
             .motionTransition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: current.id) {
-                try? await Task.sleep(for: .seconds(current.undo == nil ? 3 : 6))
-                if toast?.id == current.id { withAnimation { toast = nil } }
+                startedAt = .now
+                try? await Task.sleep(for: .seconds(duration))
+                if toast?.id == current.id { withAnimation(.out) { toast = nil } }
             }
         }
     }

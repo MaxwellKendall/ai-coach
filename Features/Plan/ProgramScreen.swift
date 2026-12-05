@@ -12,6 +12,8 @@ struct ProgramScreen: View {
     @Environment(Pro.self) private var pro
     @Environment(\.appMode) private var mode
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var programZoom
     @Query private var profiles: [Profile]
     @Query(sort: \Goal.createdAt) private var goals: [Goal]
     @Query(sort: \PlannedActivity.date) private var planned: [PlannedActivity]
@@ -39,6 +41,15 @@ struct ProgramScreen: View {
     @State private var message: String?
     @State private var amend: AmendSheet.Amend?
     @State private var peeking = false
+    /// TKL-935 (P2, P3, P6): live deck-swipe bar interpolation, WholeProgramSheet zoom target + pulse, travel glyph arc.
+    @State private var deckScrubProgress: CGFloat?
+    @State private var wholeZoomSource = "wholeProgram"
+    @State private var pulsedWeek: Int?
+    @State private var pulseTrigger = 0
+    @State private var travelFlight: Bank?
+    @State private var flyingTravelWeek: Int?
+    @State private var travelBounceTrigger = 0
+    @State private var deckOrigin: CGPoint?
     /// The program as it was when the whole-program sheet opened.
     @State private var before: ProgramSettings?
     /// The day whose session is open (FIT-45).
@@ -151,9 +162,16 @@ struct ProgramScreen: View {
                 WholeProgramSheet(profile: profile, goals: goals, catalog: Planner.catalog(templates), names: names, current: current,
                                   selected: min(selected ?? current, weeks.count - 1),
                                   line: { line($0, weeks: weeks, start: start, current: current, profile: profile) }) { week in
+                    wholeZoomSource = "weekBar-\(week)"
                     selected = week
                     peeking = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 10 : 280))
+                        pulsedWeek = week
+                        pulseTrigger += 1
+                    }
                 }
+                .zoomNavigation(sourceID: wholeZoomSource, in: programZoom)
             }
         }
         .task(refreshNextWeek)
@@ -172,10 +190,12 @@ struct ProgramScreen: View {
                 if tab == .program, let profile = profiles.first, profile.programStart != nil, !coached {
                     headerButton("Whole program", "list.bullet") {
                         pro.gate {
+                            wholeZoomSource = "wholeProgram"
                             before = ProgramSettings(profile)
                             peeking = true
                         }
                     }
+                    .matchedTransitionSource(id: "wholeProgram", in: programZoom)
                 }
             }
             if tabs.count > 1 {
@@ -204,18 +224,38 @@ struct ProgramScreen: View {
     private func program(_ weeks: [ProgramWeek], start: Date, current: Int, profile: Profile) -> some View {
         let index = Binding(get: { min(selected ?? current, weeks.count - 1) }, set: { selected = $0 })
         return VStack(spacing: 0) {
-            PhaseBars(weeks: weeks, current: current, selected: index.wrappedValue, tap: { week in
-                withAnimation(.settle) { selected = week }
-            }, phases: profile.programSlug == nil)
+            PhaseBars(
+                weeks: weeks,
+                current: current,
+                selected: index.wrappedValue,
+                tap: { week in
+                    withMotion(.settle) { selected = week }
+                },
+                phases: profile.programSlug == nil,
+                scrubProgress: deckScrubProgress,
+                pulsedWeek: pulsedWeek,
+                pulseTrigger: pulseTrigger,
+                zoomNamespace: programZoom,
+                flyingTravelWeek: flyingTravelWeek,
+                travelBounceTrigger: travelBounceTrigger
+            )
             .padding(.horizontal, 22)
             .padding(.top, 12)
-            SwipeDeck(index: index, count: weeks.count, gate: swipes) { week in
+            SwipeDeck(index: index, count: weeks.count, gate: swipes, onDragProgress: { deckScrubProgress = $0 }) { week in
                 weekCard(week, weeks: weeks, start: start, current: current, profile: profile)
             }
+            .bankSource { deckOrigin = $0 }
             .padding(.horizontal, 22)
             .padding(.top, 18)
             .padding(.bottom, 20)
         }
+        .banking(travelFlight, onArrival: landTravelFlight) {
+            Text("✈︎")
+                .font(.headline)
+                .foregroundStyle(Plate.current.mark)
+        }
+        .sensoryFeedback(.tap, trigger: pulseTrigger)
+        .sensoryFeedback(.tap, trigger: travelBounceTrigger)
     }
 
     private var coached: Bool { !pro.coaches.isEmpty }
@@ -474,18 +514,28 @@ struct ProgramScreen: View {
                     } else if pinnable, day.date >= Calendar.current.startOfDay(for: .now) {
                         let items = dayItems(day.date)
                         let pinned = !items.isEmpty && items.allSatisfy(\.pinned)
+                        let reduced = reduceMotion
                         Button {
                             guard !swipes.swiping() else { return }
                             // Pinned sessions stay open on Today without Pro (FIT-120), so pinning is Pro too.
-                            pro.gate { withAnimation(.settle) { for item in items { item.pinned = !pinned; item.updatedAt = .now } } }
+                            pro.gate { withMotion(.settle) { for item in items { item.pinned = !pinned; item.updatedAt = .now } } }
                         } label: {
                             Image(systemName: pinned ? "pin.fill" : "pin")
                                 .font(.subheadline)
-                                .foregroundStyle(pinned ? Color.primary : Color(.tertiaryLabel))
+                                .foregroundStyle(pinned ? Plate.current.mark : Color(.tertiaryLabel))
+                                .keyframeAnimator(initialValue: 1.0, trigger: pinned) { content, scale in
+                                    content.scaleEffect(reduced ? 1.0 : scale)
+                                } keyframes: { _ in
+                                    KeyframeTrack {
+                                        SpringKeyframe(1.35, duration: 0.14)
+                                        SpringKeyframe(1.0, duration: 0.28)
+                                    }
+                                }
                                 .frame(width: 44, height: 44)
                                 .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .sensoryFeedback(.tap, trigger: pinned)
                         .accessibilityLabel(pinned ? "Unpin \(day.session). Regenerating can change it." : "Pin \(day.session) so regenerating keeps it")
                         .accessibilityAddTraits(pinned ? .isSelected : [])
                     }
@@ -676,12 +726,29 @@ struct ProgramScreen: View {
         profile.travelWeeks = travel
         profile.updatedAt = .now
         try? context.save()
-        if let first = travel.first(where: { !before.contains($0) }) { withAnimation(.settle) { selected = first } }
-        toast = Toast(text: "Program changed") {
-            profile.travelWeeks = before
-            profile.updatedAt = .now
-            try? context.save()
+        if let first = travel.first(where: { !before.contains($0) }) {
+            withMotion(.settle) { selected = first }
+            if let flight = Bank.flight(to: "travel-\(first)", from: deckOrigin, reduceMotion: reduceMotion) {
+                flyingTravelWeek = first
+                travelFlight = flight
+            } else {
+                travelBounceTrigger += 1
+            }
         }
+        toast = Toast(text: "Program changed") {
+            withMotion(.settle) {
+                profile.travelWeeks = before
+                profile.updatedAt = .now
+                try? context.save()
+            }
+        }
+    }
+
+    private func landTravelFlight(_ id: Bank.ID) {
+        guard travelFlight?.id == id else { return }
+        travelFlight = nil
+        flyingTravelWeek = nil
+        travelBounceTrigger += 1
     }
 
     // MARK: Goals

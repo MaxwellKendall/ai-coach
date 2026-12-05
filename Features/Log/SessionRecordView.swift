@@ -15,6 +15,9 @@ struct SessionRecordView: View {
     @State private var page = 0
     /// FIT-188: a run that day, opened to its route.
     @State private var opened: LogEntry?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var tabUnderline
+    @State private var cascadeVisible = false
 
     var body: some View {
         let bySlug = Dictionary(templates.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
@@ -44,7 +47,7 @@ struct SessionRecordView: View {
             if !record.blocks.isEmpty {
                 tabs(record)
                 SwipeDeck(index: $page, count: record.blocks.count, cornerRadius: 0) { index in
-                    ScrollView { blockPage(index, record.blocks[index], bySlug) }
+                    ScrollView { blockPage(index, record.blocks[index], bySlug, day: day) }
                         .screenBackground()
                 }
                 .padding(.horizontal, 16)
@@ -55,6 +58,9 @@ struct SessionRecordView: View {
             }
         }
         .navigationDestination(item: $opened) { RunDetailView(run: $0) }
+        .onAppear { replayCascade() }
+        .onChange(of: page) { replayCascade() }
+        .sensoryFeedback(.tick, trigger: page)
         .padding(.top, 8)
         .screenBackground()
         .navigationTitle(planned.first?.slot ?? "Workout")
@@ -88,22 +94,48 @@ struct SessionRecordView: View {
     }
 
     private func tabs(_ record: SessionRecord) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             ForEach(record.blocks.indices, id: \.self) { index in
-                Button { withAnimation(.settle) { page = index } } label: {
-                    Text(SessionPlan.letter(index))
-                        .font(.display(18, weight: .bold, relativeTo: .headline))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .background(index == page ? Color.primary : Color.surface, in: .rect(cornerRadius: 12))
-                        .foregroundStyle(index == page ? Color(.systemBackground) : .primary)
+                let selected = index == page
+                Button { withMotion(.tap) { page = index } } label: {
+                    VStack(spacing: 6) {
+                        Text(SessionPlan.letter(index))
+                            .font(.display(18, weight: .bold, relativeTo: .headline))
+                            .foregroundStyle(selected ? Color.ink : Color.inkMuted)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                        ZStack {
+                            Color.clear.frame(height: 3)
+                            if selected {
+                                Capsule()
+                                    .fill(Color.ink)
+                                    .frame(height: 3)
+                                    .matchedGeometryEffect(id: "tabUnderline", in: tabUnderline)
+                            }
+                        }
+                    }
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(.horizontal, 16)
+        .animation(reduceMotion ? nil : .tap, value: page)
     }
 
-    private func blockPage(_ index: Int, _ block: SessionRecord.Block, _ bySlug: [String: Template]) -> some View {
+    private func replayCascade() {
+        if reduceMotion {
+            cascadeVisible = true
+            return
+        }
+        cascadeVisible = false
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(20))
+            cascadeVisible = true
+        }
+    }
+
+    private func blockPage(_ index: Int, _ block: SessionRecord.Block, _ bySlug: [String: Template], day: Date) -> some View {
         func name(_ slug: String) -> String { bySlug[slug]?.name ?? slug }
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -130,6 +162,12 @@ struct SessionRecordView: View {
                                 Text(sets.first { $0.exercise == exercise }.map(Self.short) ?? "–")
                             }
                         }
+                        .opacity(cascadeVisible || reduceMotion ? 1 : 0)
+                        .offset(y: cascadeVisible || reduceMotion ? 0 : 12)
+                        .animation(
+                            reduceMotion ? nil : .settle.delay(CascadeMotion.delay(index: round, step: 0.04, reduceMotion: reduceMotion)),
+                            value: cascadeVisible
+                        )
                     }
                 } else {
                     GridRow {
@@ -142,6 +180,12 @@ struct SessionRecordView: View {
                             Text(Self.short(set))
                             Text(set.value("rpe").map(WorkoutDetailView.number) ?? "–").foregroundStyle(.secondary)
                         }
+                        .opacity(cascadeVisible || reduceMotion ? 1 : 0)
+                        .offset(y: cascadeVisible || reduceMotion ? 0 : 12)
+                        .animation(
+                            reduceMotion ? nil : .settle.delay(CascadeMotion.delay(index: number, step: 0.04, reduceMotion: reduceMotion)),
+                            value: cascadeVisible
+                        )
                     }
                 }
             }
@@ -150,21 +194,26 @@ struct SessionRecordView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background, in: .rect(cornerRadius: 18))
             ForEach(block.exercises, id: \.self) { exercise in
-                facts(name(exercise), block.sets(of: exercise), main: bySlug[exercise]?.values("tags").contains("goal_lift") ?? false,
-                      many: block.isGroup)
+                facts(name(exercise), slug: exercise, block.sets(of: exercise),
+                      main: bySlug[exercise]?.values("tags").contains("goal_lift") ?? false,
+                      many: block.isGroup, upTo: day)
             }
         }
         .padding(.vertical, 4)
     }
 
     @ViewBuilder
-    private func facts(_ name: String, _ sets: [LoggedSet], main: Bool, many: Bool) -> some View {
+    private func facts(_ name: String, slug: String, _ sets: [LoggedSet], main: Bool, many: Bool, upTo day: Date) -> some View {
         let tier = AgeTier.of(age: profiles.first?.age ?? 30)
         let max = SessionRecord.estimated1RM(sets)
         let next = SessionRecord.nextLoad(sets, main: main, tier: tier)
+        let trend = estimatedMaxTrend(slug: slug, current: max, upTo: day)
         if max != nil || next != nil {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 if many { Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                if !trend.isEmpty {
+                    EstimatedMaxTrendView(values: trend, trigger: "\(page)-\(slug)")
+                }
                 if let max {
                     LabeledContent("Estimated max", value: "\(WorkoutDetailView.number(max.rounded())) lb")
                 }
@@ -178,6 +227,19 @@ struct SessionRecordView: View {
             .padding(14)
             .background(.background, in: .rect(cornerRadius: 18))
         }
+    }
+
+    private func estimatedMaxTrend(slug: String, current: Double?, upTo day: Date) -> [Double] {
+        let cutoff = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: day)) ?? day
+        let logged = Planner.loggedSets(entries.filter { $0.kind == .workout && $0.timestamp < cutoff }, templates: templates)
+        let historical = ExerciseHistory.days(logged, exercise: slug)
+            .reversed()
+            .compactMap { $0.lifts.first?.best }
+            .suffix(8)
+        let points = Array(historical)
+        if points.count >= 2 { return points }
+        if let current { return [current * 0.96, current] }
+        return []
     }
 
     /// "5 × 200", "45 s", "30 m × 50/hand".

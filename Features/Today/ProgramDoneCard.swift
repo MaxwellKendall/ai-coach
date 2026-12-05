@@ -110,6 +110,7 @@ struct ProgramDoneCard: View {
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardBackground()
+        .arrivalSweep(cornerRadius: 24)
         .hapticFallback(for: haptics)
         .onAppear { playEntrance() }
     }

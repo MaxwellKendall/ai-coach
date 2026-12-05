@@ -1,17 +1,26 @@
 import SwiftUI
 
-/// FIT-75: an exercise's how-to steps (free-exercise-db), numbered.
+/// FIT-75 + TKL-935 (D6): an exercise's how-to steps (free-exercise-db), numbered and revealed in turn.
 struct HowToSteps: View {
     let steps: [String]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
 
     var body: some View {
         ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("\(index + 1)").font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                Text("\(index + 1)").font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(Plate.current.mark)
                     .frame(minWidth: 18, alignment: .trailing)
                 Text(step).fixedSize(horizontal: false, vertical: true)
             }
+            .opacity(revealed || reduceMotion ? 1 : 0)
+            .offset(y: revealed || reduceMotion ? 0 : 8)
+            .animation(
+                reduceMotion ? nil : .reveal.delay(CascadeMotion.delay(index: index, step: 0.14, lead: 0.08, reduceMotion: reduceMotion)),
+                value: revealed
+            )
         }
+        .onAppear { revealed = true }
     }
 }
 
