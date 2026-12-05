@@ -154,6 +154,33 @@ final class RoleUITests: XCTestCase {
         shot(app, "solo-free-lifter-pro-paywall")
     }
 
+    /// TKL-1266: a coach who also trains gets AI planning in their own Program. Coach mode used to hide Lifter Pro from
+    /// them entirely, so the dearer plan had less AI planning for its own training than the cheaper one.
+    @MainActor
+    func testCoachWhoTrainsIsOfferedAIPlanning() {
+        let app = launch("solo", ["-sampleClients", "YES", "-coachPro", "YES"])
+        XCTAssertEqual(tabs(app), ["Clients"] + athlete, "Not a coach who also trains")
+        openTab(app, "Program")
+        let plan = app.buttons["program.planNextWeek"]
+        for _ in 0..<3 where !plan.isHittable {
+            app.swipeLeft()
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(plan.waitForExistence(timeout: 10), "A coach who trains has no AI planning in their own Program")
+        shot(app, "coach-who-trains-program")
+        // You offers both plans, and Lifter Pro is held, not sold: Coach Pro includes it.
+        openTab(app, "Today")
+        openYou(app)
+        let row = app.buttons["you.lifterPro"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "You hides Lifter Pro from a coach who trains")
+        XCTAssertTrue(app.buttons["you.coachPro"].exists, "You hides Coach Pro from a coach")
+        XCTAssertTrue(row.label.contains("Lifter Pro"), "Coach Pro isn't shown as including Lifter Pro: \(row.label)")
+        for offer in ["Upgrade", "Try Free"] {
+            XCTAssertFalse(row.label.contains(offer), "A Coach Pro coach is still sold Lifter Pro: \(row.label)")
+        }
+        shot(app, "coach-who-trains-you-plans")
+    }
+
     /// TKL-1263: Coach Pro entails Lifter Pro. A Coach Pro subscriber training themselves has AI-designed weeks: You's
     /// row says Lifter Pro rather than offering an upgrade, and opening it says which plan includes it.
     @MainActor

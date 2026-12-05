@@ -42,11 +42,14 @@ struct AppMode: Equatable, Sendable {
         barTabs(groups: groups, coach: coachTab).count > 1
     }
 
-    /// FIT-437: whose paywall this person can reach. Lifter Pro only for a lifter on their own: never a coach's client,
-    /// and never in coach mode, even for a coach who trains. Coach Pro only in coach mode.
+    /// FIT-437: whose paywall this person can reach. Lifter Pro is for whoever trains themselves, which is whoever has
+    /// the athlete tabs (`tabs`) — never a coach's client, whose coach plans for them. TKL-1266: a coach who also
+    /// trains is one of them. Coach Pro entails Lifter Pro (TKL-1263), so hiding it in coach mode left the dearer plan
+    /// with less AI planning for its own training than the cheaper one; a coach who doesn't train has no Program to
+    /// plan in, so nothing is offered there. Coach Pro only in coach mode.
     func offers(_ plan: StoreProducts.Plan) -> Bool {
         switch plan {
-        case .lifter: !coach && !coached
+        case .lifter: !coached && (!coach || trains)
         case .coach: coach
         }
     }
