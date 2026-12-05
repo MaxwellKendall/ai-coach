@@ -51,7 +51,11 @@ final class ReviewDemoUITests: XCTestCase {
         XCTAssertTrue(clients.waitForExistence(timeout: 90), "Signing in as the coach did not offer My Clients. \(failureOnScreen(app))")
         hold(1.2)
         dismissPasswordPrompt(app, timeout: 3)
-        clients.tap()
+        // TKL-1222: since TKL-1175's first-launch motion, XCTest computes no hit point for this button ({-1, -1})
+        // although it's on screen, and a plain tap fails "not hittable". Tap its centre in that case.
+        hold(0.6)
+        if clients.isHittable { clients.tap() }
+        else { clients.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         XCTAssertTrue(app.navigationBars["Clients"].waitForExistence(timeout: 30) || app.staticTexts["Clients"].waitForExistence(timeout: 5),
                       "The coach roster did not open")
         DemoScreens.shown("tab.Clients", as: .coach)
