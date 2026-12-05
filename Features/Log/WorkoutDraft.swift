@@ -222,6 +222,30 @@ struct WorkoutDraft: Equatable {
         }
     }
 
+    /// TKL-274: "add a set": a copy of the lift's last set in the block, to do, after the block's last row.
+    /// Returns the new row's index.
+    @discardableResult
+    mutating func addSet(block: Int, exercise: String) -> Int? {
+        guard let last = rows.indices.last(where: { rows[$0].block == block && rows[$0].exercise == exercise }),
+              let end = rows.indices.last(where: { rows[$0].block == block }) else { return nil }
+        let source = rows[last]
+        let row = SetRow(exercise: source.exercise, plannedRef: source.plannedRef, block: block,
+                         round: (rows.filter { $0.block == block }.map(\.round).max() ?? source.round) + 1,
+                         metric: source.metric, value: source.value, loadMetric: source.loadMetric, load: source.load,
+                         plannedValue: source.plannedValue, plannedLoad: source.plannedLoad)
+        rows.insert(row, at: end + 1)
+        return end + 1
+    }
+
+    /// TKL-274: "drop a set": the lift's last set still to do in the block. Done sets stay. Returns whether one went.
+    @discardableResult
+    mutating func dropSet(block: Int, exercise: String) -> Bool {
+        guard let last = rows.indices.last(where: { rows[$0].block == block && rows[$0].exercise == exercise && !rows[$0].done })
+        else { return false }
+        rows.remove(at: last)
+        return true
+    }
+
     /// Pounds moved in done sets: reps × load, both hands for per-hand loads.
     var volume: Double {
         rows.filter { $0.done && $0.metric == "reps" }.reduce(0) { total, row in

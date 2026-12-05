@@ -1096,21 +1096,67 @@ struct WorkoutModeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// FIT-32: on a rest card, what's said is about the set just done ("only got four on that one"); on a set
-    /// card it's about that set, which is then logged and its rest starts. Heard values are dashed, with Undo.
-    /// On the finish card, speech is the note. Nothing is stored until Save.
+    /// TKL-274: one mic on every card. Code sorts what was said (`WorkoutSpeech`): how the set went is logged,
+    /// "swap this for …" swaps the lift, "add a set" / "drop a set" changes its sets, and how it feels is the note.
+    /// Each shows a toast with Undo. On the finish card, speech is the note. Nothing is stored until Save.
     private func heard(_ said: String) {
         talked = true
         let cards = draft.cards
         let position = page
-        guard let line = set(at: position, in: cards) else {
-            draft.note = said
-            withAnimation { toast = Toast(text: "Note added") }
-            return
+        let names = names
+        let line = set(at: position, in: cards)
+        let row = line.map { draft.rows[$0[0]] }
+        let current = row.map { names[$0.exercise] ?? $0.exercise }
+        let catalog = Planner.catalog(templates)
+        let route = WorkoutSpeech.route(said, current: current, library: catalog.compactMap { names[$0.slug] })
+        VoiceLog.record(said, "workout mode sorted it as \(route)")
+        guard let line, let row, let current else { return addNote(said) }
+        let before = draft
+        switch route {
+        case .note:
+            addNote(said)
+        case .addSet:
+            draft.addSet(block: row.block, exercise: row.exercise)
+            withAnimation { toast = Toast(text: "Set added to \(current)") { draft = before } }
+        case .dropSet:
+            if draft.dropSet(block: row.block, exercise: row.exercise) {
+                withAnimation { toast = Toast(text: "Set dropped from \(current)") { draft = before } }
+            } else {
+                message = "Every set of \(current) is done, so there’s none to drop."
+            }
+        case .swap(let name):
+            let target = SwapTarget(block: row.block, exercise: row.exercise)
+            guard let slug = catalog.first(where: { names[$0.slug] == name })?.slug,
+                  draft.rows.contains(where: { $0.block == row.block && $0.exercise == row.exercise && !$0.done }) else {
+                swapping = target
+                return
+            }
+            swap(target, to: slug)
+            withAnimation {
+                toast = Toast(text: "Swapped to \(name)") {
+                    swap(SwapTarget(block: row.block, exercise: slug), to: row.exercise, animated: false)
+                    draft = before
+                }
+            }
+        case .swapByHand:
+            swapping = SwapTarget(block: row.block, exercise: row.exercise)
+        case .log:
+            logSet(said, line: line, at: position, cards: cards, exercise: current)
         }
+    }
+
+    /// What's said about how it feels, from any card, joins the session's note.
+    private func addNote(_ said: String) {
+        let before = draft
+        draft.note = draft.note.isEmpty ? said : draft.note + "\n" + said
+        withAnimation { toast = Toast(text: "Note added") { draft = before } }
+    }
+
+    /// FIT-32: on a rest card, what's said is about the set just done ("only got four on that one"); on a set
+    /// card it's about that set, which is then logged and its rest starts. Heard values are dashed, with Undo.
+    private func logSet(_ said: String, line: [Int], at position: Int, cards: [WorkoutDraft.Card], exercise: String) {
         let onSet = if case .set = cards[position] { true } else { false }
         let names = names
-        let exercise = names[draft.rows[line[0]].exercise] ?? draft.rows[line[0]].exercise
         working = said
         Task {
             defer { working = nil }
@@ -1142,7 +1188,7 @@ struct WorkoutModeView: View {
     }
 
     /// FIT-326 + TKL-934 (W8): swaps the lift's sets still to do, flipping the old name out on X and the new one in.
-    private func swap(_ target: SwapTarget, to slug: String) {
+    private func swap(_ target: SwapTarget, to slug: String, animated: Bool = true) {
         let exercise = Planner.catalog(templates).first { $0.slug == slug }
         let last = lastLoad(slug)
         let perHand = exercise.map { !$0.equipment.isDisjoint(with: ["dumbbells", "kettlebells"]) && !$0.equipment.contains("barbell") } ?? false
@@ -1167,7 +1213,7 @@ struct WorkoutModeView: View {
             }
         }
 
-        if reduceMotion {
+        if reduceMotion || !animated {
             applySwap()
             return
         }
