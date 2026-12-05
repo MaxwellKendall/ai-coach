@@ -20,3 +20,6 @@ directories/claude/dist/
 # FIT-444: revenue pull output (may include subscriber counts)
 revenue-out/
 __pycache__/
+
+# Written and rewritten by ~/dev/factory/bin/hotreload.js on every start (TKL-1249): scaffolding, not source.
+App/HotReloadWarmup.swift

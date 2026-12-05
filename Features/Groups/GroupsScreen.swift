@@ -47,6 +47,7 @@ struct GroupsScreen: View {
                 }
             }
             .navigationDestination(item: $opened) { GroupScreen(summary: $0) }
+            .hotReload()   // hot reload: this screen redraws when the engine swaps in new code
     }
 
     @ViewBuilder private var content: some View {

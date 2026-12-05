@@ -359,6 +359,7 @@ struct RootView: View {
                 .interactiveDismissDisabled()
                 .tint(Self.accent)
         }
+        .hotReload()   // hot reload: this screen redraws when the engine swaps in new code
     }
 
     /// FIT-64: the app's places as tabs, and the coach in the slot iOS 26 keeps for Search.

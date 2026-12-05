@@ -177,6 +177,7 @@ struct ProgramScreen: View {
             }
         }
         .task(refreshNextWeek)
+        .hotReload()   // hot reload: this screen redraws when the engine swaps in new code
     }
 
     /// Today's header for these tabs: a large title with the screen's actions beside it, and Goals and Wins under it.

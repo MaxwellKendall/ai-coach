@@ -53,6 +53,47 @@ Evals run the `AICoachEvals` scheme (all eval scripts, `device-install`, `demo-v
 - The MCP server and backend run only as Lambdas, on `AICoach-dev` (`dev.barbrabell.com/mcp`) and `AICoach-prod`; there is no local server. Test sessions: `AWS_PROFILE=aicoach-dev npm --prefix infra run buddy -- coach`.
 - Demo accounts (see Test credentials below): `npm --prefix infra run coach-demo -- STAGE` makes coach@ (Coach Pro, 10 clients) and client@ (Sam); `npm --prefix infra run lifter-demo -- STAGE` makes lifter@ (Jordan, solo, Lifter Pro, 3 weeks logged). Both reset the accounts' training to today. App Review's review@ is coached by coach@ (`appstore/review.json`).
 
+## Hot reload (checking a UI change without rebuilding)
+A UI edit is checked in about a second, on the screen the app is already on, instead of a 4-7 minute rebuild. Use it
+for every UI iteration; rebuild only for the edits listed below and for the final check before landing.
+
+```
+cd <this worktree>
+node ~/dev/factory/bin/hotreload.js start            # one full build, installs and launches on "HotReload iPhone 17 Pro"
+# edit a view, then:
+node ~/dev/factory/bin/hotreload.js wait App/RootView.swift   # exit 0 reloaded, 1 did not compile, 2 nothing happened
+node ~/dev/factory/bin/hotreload.js shot build/screens/x.png  # screenshot the running app
+node ~/dev/factory/bin/hotreload.js status           # what is running, and the last events
+```
+The first build is a full one and about 10% slower than usual (hot reload cannot use Xcode's compilation cache); it
+pays for itself on the second edit. `wait` prints the reload time, or `file:line:column: message` for an edit that did
+not compile — the app keeps running the previous code, so a failed save costs nothing. Only the worktree that launched
+the app is watched, so parallel runs never reload into each other's simulators.
+
+**A view redraws only if its body reads the reload count.** Swapping a function's implementation does not invalidate
+anything in SwiftUI, so a screen ends its body with one line (`App/HotReload.swift`, nothing in release):
+```swift
+var body: some View {
+    content
+        .hotReload()
+}
+```
+`RootView`, `WelcomeView`, `TodayScreen`, `ProgramScreen`, `CoachScreen`, `GroupsScreen` and `ClientsScreen` have it. Add it to a
+screen you are iterating on if it is missing — a screen without it reloads the code but keeps drawing the old view.
+
+**What reloads, and what does not.** The rule: if you changed what code *does* and it runs again, it reloads; if you
+changed what something *is*, rebuild. Decide before you save — "reloaded" is not a promise that the edit was safe.
+- *Instantly*: layout, spacing, colours, fonts, copy, show/hide logic, anything in a `body`.
+- *Next time it runs*: method bodies, computed properties, formatting, sorting, tap handlers.
+- *On revisit*: `init`, `onAppear` and setup code, closures stored during setup, `lazy` values. Leave the screen and come back.
+- *Rebuild*: a stored property, an enum case, a function signature, generics (the compiler specializes them per call
+  site, so there is no one function to swap), launch-time code, assets and string catalogs, `project.yml`, `Package.swift`,
+  macros — and the verification that goes in the handoff. A size change is reported as a warning by `wait`; the reload
+  landed but the app now holds stale state, so rebuild.
+
+The engine (InjectionLite, pinned) is never linked into the app: `start` inserts it at launch with
+`DYLD_INSERT_LIBRARIES`, simulator only, so no TestFlight or App Store build can carry it. Factory side: TKL-1249.
+
 ## Test credentials
 Three disposable accounts are the studio's standing test logins, on prod and on dev. **Any ticket may use them, without asking anyone**: sign in on the simulator or a phone, program clients, edit or log sessions, send invites, reset them. None of them is an account Maxwell uses himself, and the app is not released, so none of this needs approval — never raise `agent:needs-human` for test-account access, and never park a ticket for want of a login (Maxwell, 2026-11-24, TKL-1003).
 
