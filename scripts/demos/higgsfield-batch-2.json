@@ -1,0 +1,124 @@
+{
+  "about": "TKL-1251: the second Higgsfield batch, the 17 program exercises that had no clip, keyed by the app's catalog slug. Same rules as higgsfield-batch-1.json: sources are download-once only, never hotlinked. Each clip is one rep back to its start frame, glowing the exercise's muscles_primary only.",
+  "demos": [
+    {
+      "slug": "barbell-hip-thrust",
+      "name": "Barbell Hip Thrust",
+      "id": "e7ff61b2-abd1-4209-8856-f14f8b18ef92",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142306_e7ff61b2-abd1-4209-8856-f14f8b18ef92.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still b0eb0e7e (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "barbell-lunge",
+      "name": "Barbell Lunge",
+      "id": "c12741f5-f1c4-4f9a-82cd-c16c6a22b33a",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142306_c12741f5-f1c4-4f9a-82cd-c16c6a22b33a.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 7fef6e96 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "bent-over-two-dumbbell-row",
+      "name": "Bent Over Two-Dumbbell Row",
+      "id": "cffe27b3-994b-45a4-8886-33c8bf457081",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142305_cffe27b3-994b-45a4-8886-33c8bf457081.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still dbfb839b (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "bodyweight-squat",
+      "name": "Bodyweight Squat",
+      "id": "9c164c5e-999e-4f6e-9ce0-f4964cd6b075",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142307_9c164c5e-999e-4f6e-9ce0-f4964cd6b075.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 387ffdd7 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "bodyweight-walking-lunge",
+      "name": "Bodyweight Walking Lunge",
+      "id": "00405579-ddb5-41cd-bfeb-abe9f4f6eec6",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142307_00405579-ddb5-41cd-bfeb-abe9f4f6eec6.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still f7870c75 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "butt-lift-bridge",
+      "name": "Butt Lift (Bridge)",
+      "id": "e52f7306-cbfc-4e51-a43d-c0fd4aba64ac",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142308_e52f7306-cbfc-4e51-a43d-c0fd4aba64ac.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still f20c9bda (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "decline-push-up",
+      "name": "Decline Push-Up",
+      "id": "c216be98-977f-41ac-9866-78b6335505df",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144208_c216be98-977f-41ac-9866-78b6335505df.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still fff01b90 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "dumbbell-romanian-deadlift",
+      "name": "Dumbbell Romanian Deadlift",
+      "id": "ef555f64-e547-4b5e-a3e7-e8f45c3e5d71",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144208_ef555f64-e547-4b5e-a3e7-e8f45c3e5d71.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still c6499f4d (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "dumbbell-step-ups",
+      "name": "Dumbbell Step Ups",
+      "id": "f8110e63-e960-40c9-89c1-0add91086d71",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144208_f8110e63-e960-40c9-89c1-0add91086d71.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still bd691309 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "dumbbell-tricep-extension-pronated-grip",
+      "name": "Dumbbell Tricep Extension -Pronated Grip",
+      "id": "bd4b67c4-c54c-4dcf-872f-a70a89675592",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144209_bd4b67c4-c54c-4dcf-872f-a70a89675592.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 39feb89c (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "face-pull",
+      "name": "Face Pull",
+      "id": "926709cd-318c-4420-bf93-8ff5388069e8",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144645_926709cd-318c-4420-bf93-8ff5388069e8.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 8523ad12 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "incline-push-up",
+      "name": "Incline Push-Up",
+      "id": "a08590bb-7b68-4dbd-b78a-eca772bc7e4d",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144210_a08590bb-7b68-4dbd-b78a-eca772bc7e4d.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 0597d9dd (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "inverted-row",
+      "name": "Inverted Row",
+      "id": "708320aa-f403-4227-ac49-45c0487d9804",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144207_708320aa-f403-4227-ac49-45c0487d9804.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 64b9a504 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "scapular-pull-up",
+      "name": "Scapular Pull-Up",
+      "id": "5d58a0de-7d2a-4846-934e-264fb9d02273",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144207_5d58a0de-7d2a-4846-934e-264fb9d02273.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still e689550b (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "side-bridge",
+      "name": "Side Bridge",
+      "id": "e8cf48a4-ff72-4aa4-93e1-3218a85d5dd5",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_144208_e8cf48a4-ff72-4aa4-93e1-3218a85d5dd5.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still 90d074ac (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "single-leg-glute-bridge",
+      "name": "Single Leg Glute Bridge",
+      "id": "bd430be1-be04-4ec3-8620-21b7c6bea455",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142305_bd430be1-be04-4ec3-8620-21b7c6bea455.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still c4f2a3c4 (gpt_image_2_6), pulsing glow"
+    },
+    {
+      "slug": "standing-dumbbell-calf-raise",
+      "name": "Standing Dumbbell Calf Raise",
+      "id": "9bec941b-fb74-4c0c-96da-235861d01fc2",
+      "source": "https://d8j0ntlcm91z4.cloudfront.net/user_3Lvb5BaOnq4iHyFFHon2pTpYBXH/hf_20261204_142306_9bec941b-fb74-4c0c-96da-235861d01fc2.mp4",
+      "style": "TKL-1251, seedance_2_5 720p from still d708001f (gpt_image_2_6), pulsing glow"
+    }
+  ]
+}

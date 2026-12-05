@@ -20,6 +20,10 @@ struct ExerciseDemosTests {
     private let batch = Self.load("higgsfield-batch-1")
     /// TKL-1207: single clips made after batch 1, one exercise at a time.
     private let later = Self.load("higgsfield-later")
+    /// TKL-1251: batch 2, the 17 program exercises that still had no clip.
+    private let batch2 = Self.load("higgsfield-batch-2")
+
+    private var recorded: [Batch.Demo] { batch.demos + later.demos + batch2.demos }
 
     /// All 28 chosen takes, each on a different catalog exercise, by the app's slug.
     @Test func batchIsKeyedByCatalogSlugs() {
@@ -33,10 +37,23 @@ struct ExerciseDemosTests {
     }
 
     /// TKL-790: Maxwell approved all 28 clips of batch 1 (TKL-792), so the app lists exactly those, each on the site.
-    /// TKL-1207: plus each later clip, approved one at a time.
+    /// TKL-1207: plus each later clip, approved one at a time. TKL-1251: plus batch 2.
+    /// The app ships a clip only if it is one of these recorded generations: nothing is added to the list by hand.
     @Test func listsTheApprovedBatch() {
-        #expect(ExerciseDemos.bundled == Set((batch.demos + later.demos).map(\.slug)))
+        #expect(ExerciseDemos.bundled == Set(recorded.map(\.slug)))
         #expect(ExerciseDemos.url("back-squat")?.absoluteString.hasSuffix("/exercises/demos/back-squat.mp4") == true)
+    }
+
+    /// TKL-1251: every clip of batch 2 is a different catalog exercise, and its source names its generation.
+    @Test func batch2IsKeyedByCatalogSlugs() {
+        let exercises = Set(catalog.filter { $0.kind == .exercise }.map(\.slug))
+        #expect(batch2.demos.count == 17)
+        #expect(Set(batch2.demos.map(\.slug)).count == 17)
+        #expect(Set(batch2.demos.map(\.slug)).isDisjoint(with: Set((batch.demos + later.demos).map(\.slug))))
+        for demo in batch2.demos {
+            #expect(exercises.contains(demo.slug), "\(demo.name) → \(demo.slug)")
+            #expect(demo.source.lastPathComponent.contains(demo.id), "\(demo.slug)")
+        }
     }
 
     /// TKL-1207: Dumbbell Bench Press (on the seeded plan's session list) has its own clip, on our site.
@@ -58,7 +75,7 @@ struct ExerciseDemosTests {
             #expect(ExerciseDemos.url(slug)?.host() == site, "\(slug)")
             #expect(ExerciseDemos.poster(slug)?.host() == site, "\(slug)")
         }
-        let sources = Set((batch.demos + later.demos).compactMap { $0.source.host() })
+        let sources = Set(recorded.compactMap { $0.source.host() })
         #expect(!sources.contains(site ?? ""))
     }
 
