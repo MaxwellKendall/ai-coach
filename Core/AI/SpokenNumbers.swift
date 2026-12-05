@@ -16,11 +16,25 @@ enum SpokenNumbers {
         for match in text.matches(of: #/\d+\.\d+/#) { if let value = Double(match.output) { found.insert(value) } }
         // Runs of number words: "thirty five" is 35; "two thirty five" is 235 (said like a weight).
         var run: [Int] = []
+        let oh = -1
         func close() {
             var pairs: [Int] = []
             var index = 0
             while index < run.count {
-                if run[index] >= 20, run[index] % 10 == 0, index + 1 < run.count, run[index + 1] < 10 {
+                // TKL-276: "one oh five" is 105; `oh` is only kept between two digits.
+                if run[index] == oh {
+                    index += 1
+                } else if run[index] < 10, index + 2 < run.count, run[index + 1] == oh, run[index + 2] < 10 {
+                    pairs.append(run[index] * 100 + run[index + 2]); index += 3
+                } else if run[index] >= 100, run[index] % 100 == 0, index + 1 < run.count, run[index + 1] < 100 {
+                    // "one hundred eighty five" is 185: what follows a hundred is added to it.
+                    var value = run[index] + run[index + 1]
+                    index += 2
+                    if run[index - 1] >= 20, run[index - 1] % 10 == 0, index < run.count, run[index] < 10, run[index] >= 0 {
+                        value += run[index]; index += 1
+                    }
+                    pairs.append(value)
+                } else if run[index] >= 20, run[index] % 10 == 0, index + 1 < run.count, run[index + 1] < 10, run[index + 1] >= 0 {
                     pairs.append(run[index] + run[index + 1]); index += 2
                 } else {
                     pairs.append(run[index]); index += 1
@@ -37,9 +51,16 @@ enum SpokenNumbers {
             }
             run = []
         }
-        for word in words {
+        for (position, word) in words.enumerated() {
+            let next = position + 1 < words.count ? words[position + 1] : ""
             if let value = units[word] ?? tens[word] { run.append(value) } else if word == "hundred", let last = run.popLast() {
                 run.append(last * 100)
+            } else if word == "hundred", position > 0, words[position - 1] == "a" {
+                run.append(100)
+            } else if word == "oh", let last = run.last, (1..<10).contains(last), let digit = units[next], (1..<10).contains(digit) {
+                run.append(oh)
+            } else if word == "and", let last = run.last, last >= 100, last % 100 == 0, units[next] ?? tens[next] != nil {
+                continue
             } else { close() }
         }
         close()

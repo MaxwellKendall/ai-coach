@@ -187,6 +187,8 @@ struct WorkoutModeView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             activity.start(lockScreen)
+            // TKL-276: the recognizer expects this workout's lifts and their shorthand ("RDL", "OHP").
+            voice.vocabulary = DictationVocabulary.words(for: draft.rows.compactMap { names[$0.exercise] })
             if Pilot.groups, account.user != nil, live == nil {
                 live = LiveShare(workout: draft.session, startedAt: startedAt)
                 live?.start()

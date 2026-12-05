@@ -212,7 +212,14 @@ struct TodayScreen: View {
         }
         // FIT-64: what's said to the coach about today lands here and is done in place.
         .onChange(of: coach.request) { takeFromCoach() }
-        .onAppear { takeFromCoach() }
+        .onAppear {
+            takeFromCoach()
+            // TKL-276: the recognizer expects the next week's lifts and their shorthand ("RDL", "OHP").
+            let names = Dictionary(templates.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let weekAhead = Date.now.addingTimeInterval(7 * 86_400)
+            voice.vocabulary = DictationVocabulary.words(for: planned.filter { $0.kind == .workout && $0.date <= weekAhead }
+                .compactMap { $0.templateRef.flatMap { names[$0] } })
+        }
         .animation(.settle, value: voice.listening)
         .animation(.settle, value: working)
         .animation(.settle, value: toast)

@@ -162,7 +162,8 @@ struct CoachScreen: View {
     private var vocabulary: [String] {
         let names = Dictionary(templates.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let weekAhead = Date.now.addingTimeInterval(7 * 86_400)
-        return Array(Set(planned.filter { $0.kind == .workout && $0.date <= weekAhead }.compactMap { $0.templateRef.flatMap { names[$0] } }))
+        let lifts = planned.filter { $0.kind == .workout && $0.date <= weekAhead }.compactMap { $0.templateRef.flatMap { names[$0] } }
+        return DictationVocabulary.words(for: lifts)
     }
 
     private var todaysFirstExercise: String? {
