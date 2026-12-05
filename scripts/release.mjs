@@ -16,6 +16,7 @@ import {
   archiveArgs,
   findProcessedBuild,
   checkListing,
+  ensureInfraDeps,
   submitCommand,
   stopsBeforeBuild,
   bumpBuildNumber,
@@ -160,11 +161,19 @@ if (checkListing(listing, fail)) {
   console.log("Preflight: listing files fit the App Store limits, and the description ends with the Terms of Use line.");
 }
 
+if (!stopsBeforeBuild(failures, dryRun)) {
+  await ensureInfraDeps({
+    infraDir: resolve(root, "infra"),
+    install: (command, args, options) => run(command, args, options),
+    fail,
+  });
+}
+
 const yaml = readFileSync("project.yml", "utf8");
 const marketing = marketingVersion(yaml);
 let buildNumber = bumpBuildNumber(yaml).from;
 
-if (await run("xcodegen", ["generate"]) !== 0) fail("Preflight: xcodegen failed.");
+if (!stopsBeforeBuild(failures, dryRun) && await run("xcodegen", ["generate"]) !== 0) fail("Preflight: xcodegen failed.");
 if (stopsBeforeBuild(failures, dryRun)) process.exit(1);
 
 console.log("\nPreflight: build and unit tests.");

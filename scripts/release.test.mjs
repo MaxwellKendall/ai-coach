@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   archiveArgs,
   assertListing,
   checkListing,
+  ensureInfraDeps,
   stopsBeforeBuild,
   exportArgs,
   landBumpCommit,
@@ -482,4 +485,189 @@ test("findProcessedBuild returns a VALID build and refuses one still processing 
   await assert.rejects(findProcessedBuild(client([{ id: "b35", attributes: { processingState: "PROCESSING" } }]), "app", "35"), /PROCESSING/);
   await assert.rejects(findProcessedBuild(client([{ id: "b35", attributes: { processingState: "VALID", expired: true } }]), "app", "35"), /expired/);
   await assert.rejects(findProcessedBuild(client([]), "app", "35"), /No build 35/);
+});
+
+// TKL-1265: a fresh worktree lacks infra/node_modules, so review-invites failed on `tsx: command not found`
+// AFTER TestFlight upload and flipped the listing step to preview. Preflight now ensures infra/node_modules
+// (via `npm ci` in infra/) before building, bumping or uploading.
+test("ensureInfraDeps skips npm ci when infra/node_modules/.bin/tsx is already executable (TKL-1265)", async (t) => {
+  const infraDir = mkdtempSync(join(tmpdir(), "release-infra-ready-"));
+  t.after(() => rmSync(infraDir, { recursive: true, force: true }));
+  const binDir = join(infraDir, "node_modules", ".bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, "tsx"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(binDir, "tsx"), 0o755);
+
+  const failures = createFailures();
+  const logs = [];
+  let installed = false;
+  const ok = await ensureInfraDeps({
+    infraDir,
+    install: async () => { installed = true; return 0; },
+    log: (line) => logs.push(line),
+    fail: (message, options) => failures.add(message, options),
+  });
+  assert.equal(ok, true);
+  assert.equal(installed, false);
+  assert.equal(failures.length, 0);
+  assert.match(logs.join("\n"), /infra\/node_modules ready/);
+});
+
+test("ensureInfraDeps installs with npm ci when infra/node_modules is missing or partial (TKL-1265)", async (t) => {
+  for (const mode of ["missing", "partial"]) {
+    const infraDir = mkdtempSync(join(tmpdir(), `release-infra-${mode}-`));
+    t.after(() => rmSync(infraDir, { recursive: true, force: true }));
+    if (mode === "partial") mkdirSync(join(infraDir, "node_modules"), { recursive: true });
+
+    const calls = [];
+    const failures = createFailures();
+    const ok = await ensureInfraDeps({
+      infraDir,
+      install: async (command, args, options) => {
+        calls.push({ command, args, cwd: options.cwd });
+        mkdirSync(join(infraDir, "node_modules", ".bin"), { recursive: true });
+        writeFileSync(join(infraDir, "node_modules", ".bin", "tsx"), "#!/bin/sh\nexit 0\n");
+        chmodSync(join(infraDir, "node_modules", ".bin", "tsx"), 0o755);
+        return 0;
+      },
+      log: () => {},
+      fail: (message, options) => failures.add(message, options),
+    });
+    assert.equal(ok, true, mode);
+    assert.deepEqual(calls, [{ command: "npm", args: ["ci", "--include=dev"], cwd: infraDir }]);
+    assert.equal(failures.length, 0);
+  }
+});
+
+test("ensureInfraDeps fails preflight (blocking upload) when npm ci fails, throws, or leaves tsx missing (TKL-1265)", async (t) => {
+  const cases = [
+    { name: "non-zero exit", install: async () => 1, match: /npm ci.*failed.*exit 1/ },
+    { name: "spawn error", install: async () => { throw new Error("spawn npm ENOENT"); }, match: /ENOENT/ },
+    { name: "tsx still missing", install: async () => 0, match: /tsx is still missing/ },
+  ];
+  for (const c of cases) {
+    const infraDir = mkdtempSync(join(tmpdir(), "release-infra-fail-"));
+    t.after(() => rmSync(infraDir, { recursive: true, force: true }));
+    const failures = createFailures();
+    const ok = await ensureInfraDeps({
+      infraDir,
+      install: c.install,
+      log: () => {},
+      fail: (message, options) => failures.add(message, options),
+    });
+    assert.equal(ok, false, c.name);
+    assert.equal(failures.length, 1, c.name);
+    assert.equal(failures.blocksUpload(), true, `${c.name} must block upload`);
+    assert.equal(stopsBeforeBuild(failures, false), true, `${c.name} stops a real run before build/archive`);
+    assert.equal(stopsBeforeBuild(failures, true), false, `${c.name} lets dry-run keep reporting`);
+    assert.match(failures.all[0], c.match, c.name);
+  }
+});
+
+test("release.mjs runs ensureInfraDeps in preflight before stopping for build/archive (TKL-1265)", () => {
+  const source = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
+  const call = source.indexOf("await ensureInfraDeps(");
+  const firstStop = source.indexOf("if (stopsBeforeBuild(failures, dryRun)) process.exit(1);");
+  const testRun = source.indexOf("Preflight: build and unit tests.");
+  const bump = source.indexOf("const bumped = bumpBuildNumber(");
+  assert.ok(call > 0, "release.mjs calls ensureInfraDeps");
+  assert.ok(call < firstStop && firstStop < testRun && testRun < bump, "runs in preflight before tests, bump and upload");
+  assert.match(source.slice(call, firstStop), /resolve\(root, "infra"\)/);
+});
+
+function makeFreshReleaseFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "release-fresh-wt-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, "repo");
+  const bin = join(dir, "bin");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(repo, "appstore", "metadata"), { recursive: true });
+  mkdirSync(join(repo, "infra"), { recursive: true });
+
+  for (const rel of ["package.json", "project.yml", "appstore/review.json"]) {
+    cpSync(new URL(`../${rel}`, import.meta.url), join(repo, rel));
+  }
+  cpSync(new URL("../appstore/metadata", import.meta.url), join(repo, "appstore/metadata"), { recursive: true });
+  cpSync(new URL("../scripts", import.meta.url), join(repo, "scripts"), { recursive: true });
+  cpSync(new URL("../packages", import.meta.url), join(repo, "packages"), { recursive: true });
+  cpSync(new URL("../infra/package.json", import.meta.url), join(repo, "infra/package.json"));
+  cpSync(new URL("../infra/.gitignore", import.meta.url), join(repo, "infra/.gitignore"));
+
+  const git = (args) => {
+    const res = spawnSync("git", args, {
+      cwd: repo,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")}: ${res.stderr}`);
+  };
+  git(["init", "-b", "main"]);
+  git(["add", "."]);
+  git(["commit", "-m", "initial"]);
+  git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  return { dir, repo, bin };
+}
+
+test("release.mjs in a fresh worktree without infra/node_modules installs via npm ci or exits before xcodebuild (TKL-1265)", (t) => {
+  // 1. When npm ci fails, release.mjs exits 1 in preflight before xcodegen/xcodebuild ever runs.
+  const failing = makeFreshReleaseFixture(t);
+  const callsLog = join(failing.dir, "calls.log");
+  writeFileSync(join(failing.bin, "npm"), `#!/bin/sh\necho "npm $*" >> ${JSON.stringify(callsLog)}\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(failing.bin, "xcodegen"), `#!/bin/sh\necho "xcodegen $*" >> ${JSON.stringify(callsLog)}\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(failing.bin, "xcodebuild"), `#!/bin/sh\necho "xcodebuild $*" >> ${JSON.stringify(callsLog)}\nexit 0\n`, { mode: 0o755 });
+
+  const failRes = spawnSync(process.execPath, ["scripts/release.mjs"], {
+    cwd: failing.repo,
+    env: { ...process.env, HOME: failing.dir, PATH: `${failing.bin}:${process.env.PATH}` },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(failRes.status, 1, `stdout:\n${failRes.stdout}\nstderr:\n${failRes.stderr}`);
+  assert.match(failRes.stderr, /Preflight: infra\/node_modules is missing and `npm ci --include=dev` in infra\/ failed/);
+  const failCalls = readFileSync(callsLog, "utf8").trim().split("\n");
+  assert.deepEqual(failCalls, ["npm ci --include=dev"]);
+
+  // 2. When npm ci succeeds and populates infra/node_modules/.bin/tsx, preflight proceeds to xcodegen (stopped there by fake xcodegen).
+  const passing = makeFreshReleaseFixture(t);
+  const passLog = join(passing.dir, "calls.log");
+  writeFileSync(
+    join(passing.bin, "npm"),
+    `#!/bin/sh\necho "npm $* ($PWD)" >> ${JSON.stringify(passLog)}\nmkdir -p node_modules/.bin\nprintf '#!/bin/sh\\nexit 0\\n' > node_modules/.bin/tsx\nchmod +x node_modules/.bin/tsx\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(passing.bin, "xcodegen"), `#!/bin/sh\necho "xcodegen $*" >> ${JSON.stringify(passLog)}\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(passing.bin, "xcodebuild"), `#!/bin/sh\necho "xcodebuild $*" >> ${JSON.stringify(passLog)}\nexit 0\n`, { mode: 0o755 });
+
+  const passRes = spawnSync(process.execPath, ["scripts/release.mjs"], {
+    cwd: passing.repo,
+    env: { ...process.env, HOME: passing.dir, PATH: `${passing.bin}:${process.env.PATH}` },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(passRes.status, 1);
+  assert.match(passRes.stdout, /Preflight: infra\/node_modules installed\./);
+  assert.match(passRes.stderr, /Preflight: xcodegen failed\./);
+  const passCalls = readFileSync(passLog, "utf8").trim().split("\n");
+  assert.equal(passCalls.length, 2);
+  assert.match(passCalls[0], /^npm ci --include=dev \(.*\/infra\)$/);
+  assert.equal(passCalls[1], "xcodegen generate");
+
+  // 3. Re-running once infra/node_modules/.bin/tsx is present skips npm ci.
+  writeFileSync(passLog, "");
+  const cachedRes = spawnSync(process.execPath, ["scripts/release.mjs"], {
+    cwd: passing.repo,
+    env: { ...process.env, HOME: passing.dir, PATH: `${passing.bin}:${process.env.PATH}` },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(cachedRes.status, 1);
+  assert.match(cachedRes.stdout, /Preflight: infra\/node_modules ready\./);
+  assert.deepEqual(readFileSync(passLog, "utf8").trim().split("\n"), ["xcodegen generate"]);
 });
