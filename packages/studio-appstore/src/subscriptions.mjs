@@ -445,16 +445,20 @@ const PRICE_ACTIONS = new Set(["setPrice", "setIntro"]);
 
 /**
  * The attributes App Store Connect refused with 409 ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE, upper-cased
- * (["NAME", "DESCRIPTION"]), or null for any other error (TKL-1129).
+ * (["NAME", "DESCRIPTION"]), or null for any other error (TKL-1129, TKL-1156).
  */
 export function lockedFields(error) {
   if (error?.status !== 409) return null;
   const errors = (error.body?.errors || []).filter((item) => String(item.code || "").includes("UNMODIFIABLE"));
   if (!errors.length) return null;
   const fields = errors.map((item) => {
-    const pointer = item.source?.pointer?.split("/").pop();
-    const quoted = String(item.detail || "").match(/attribute '([^']+)'/i)?.[1];
-    return String(pointer || quoted || "unknown").toUpperCase();
+    // Only attribute pointers (/data/attributes/<field>) name a field; live 409s often point at /data/id
+    // and name the refused field in `detail` ("The field (NAME) can not be modified").
+    const attribute = String(item.source?.pointer || "").match(/^\/data\/attributes\/([^/]+)$/)?.[1];
+    const detail = String(item.detail || "");
+    const named = detail.match(/\bfield \(([^)]+)\)/i)?.[1]
+      || detail.match(/\battribute '([^']+)'/i)?.[1];
+    return String(attribute || named || "unknown").trim().toUpperCase();
   });
   return [...new Set(fields)];
 }

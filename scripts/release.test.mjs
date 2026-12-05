@@ -396,7 +396,9 @@ test("locked subscription copy is reported with the fields, and the processed bu
   assert.deepEqual(keptCopyLines([], { buildNumber: "35", buildId: "b" }), []);
 });
 
-// TKL-1129 (verify round 1): exercise the 409 itself, and check the listing attaches the same processed build.
+// TKL-1129 (verify round 1) / TKL-1156: exercise the real captured 409 body, and check the listing attaches the same processed build.
+const liveUnmodifiable = JSON.parse(readFileSync(new URL("./fixtures/asc-409-unmodifiable-localization.json", import.meta.url), "utf8"));
+
 function lockedCopyClient() {
   const calls = [];
   const client = {
@@ -405,13 +407,9 @@ function lockedCopyClient() {
     async patch(path, body) {
       calls.push({ method: "PATCH", path, body });
       if (path === "/v1/subscriptionLocalizations/044be73f") {
-        const errors = [
-          { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", detail: "The attribute 'name' can not be modified.", source: { pointer: "/data/attributes/name" } },
-          { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", detail: "The attribute 'description' can not be modified." },
-        ];
         const error = new Error(`PATCH ${path} failed: 409`);
         error.status = 409;
-        error.body = { errors };
+        error.body = structuredClone(liveUnmodifiable);
         throw error;
       }
       return { data: body.data };
