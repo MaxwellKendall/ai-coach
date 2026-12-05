@@ -19,6 +19,8 @@ import {
 } from "./subscriptions.mjs";
 
 const file = JSON.parse(readFileSync(new URL("../appstore/subscriptions.json", import.meta.url), "utf8"));
+// Captured live from PATCH /v1/subscriptionLocalizations/044be73f-c359-4425-9e56-4515dc7459f0 (TKL-1156).
+const liveUnmodifiable = JSON.parse(readFileSync(new URL("./fixtures/asc-409-unmodifiable-localization.json", import.meta.url), "utf8"));
 
 test("the subscription file is the four Coach Pro and Lifter Pro products", () => {
   assertSubscriptions(file);
@@ -205,21 +207,31 @@ test("a subscription in review gets no copy writes, only a warning that it waits
   }
 });
 
-// TKL-1129: after TestFlight 1.0 (35) uploaded, PATCH /v1/subscriptionLocalizations/<id> for Lifter Pro Monthly
-// returned 409 UNMODIFIABLE for NAME and DESCRIPTION, and the run stopped writing subscriptions.
-function unmodifiable(path) {
-  const errors = [
-    { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", title: "An attribute value is not acceptable for the current resource state.", detail: "The attribute 'name' can not be modified.", source: { pointer: "/data/attributes/name" } },
-    { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", title: "An attribute value is not acceptable for the current resource state.", detail: "The attribute 'description' can not be modified." },
-  ];
+// TKL-1129 / TKL-1156: after TestFlight 1.0 (35) uploaded, PATCH /v1/subscriptionLocalizations/<id> for
+// Lifter Pro Monthly returned 409 UNMODIFIABLE with source.pointer "/data/id" and detail "The field (NAME) can not be modified".
+function unmodifiable(path, body = liveUnmodifiable) {
+  const errors = body.errors || [];
   const error = new Error(`PATCH ${path} failed: ${errors.map((e) => `${e.status} ${e.code} ${e.title}: ${e.detail}`).join("; ")}`);
   error.status = 409;
-  error.body = { errors };
+  error.body = structuredClone(body);
   return error;
 }
 
 test("lockedFields names the attributes a 409 UNMODIFIABLE refused, and nothing else", () => {
-  assert.deepEqual(lockedFields(unmodifiable("/v1/subscriptionLocalizations/l")), ["NAME", "DESCRIPTION"]);
+  assert.deepEqual(lockedFields(unmodifiable("/v1/subscriptionLocalizations/044be73f")), ["NAME", "DESCRIPTION"]);
+  // Attribute pointers (/data/attributes/<field>) and quoted attribute details still work too.
+  assert.deepEqual(lockedFields(unmodifiable("/v1/subscriptionLocalizations/l", {
+    errors: [
+      { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", detail: "The attribute 'name' can not be modified.", source: { pointer: "/data/attributes/name" } },
+      { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", detail: "The attribute 'description' can not be modified." },
+    ],
+  })), ["NAME", "DESCRIPTION"]);
+  // Non-attribute pointers like /data/id are never reported as the locked field name.
+  assert.deepEqual(lockedFields(unmodifiable("/v1/subscriptionLocalizations/l", {
+    errors: [
+      { status: "409", code: "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE", detail: "Cannot be modified.", source: { pointer: "/data/id" } },
+    ],
+  })), ["UNKNOWN"]);
   assert.equal(lockedFields({ status: 409, body: { errors: [{ code: "ENTITY_ERROR.ALREADY_EXISTS" }] } }), null);
   assert.equal(lockedFields({ status: 500, body: {} }), null);
   assert.equal(lockedFields(new Error("network")), null);

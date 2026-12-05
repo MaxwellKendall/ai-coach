@@ -1,0 +1,24 @@
+{
+  "errors": [
+    {
+      "id": "90660a0f-9226-430d-bbf8-daeca45b1816",
+      "status": "409",
+      "code": "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE",
+      "title": "The provided entity contains a field that can not be modified in the current state",
+      "detail": "The field (NAME) can not be modified",
+      "source": {
+        "pointer": "/data/id"
+      }
+    },
+    {
+      "id": "b072cc74-146a-43f8-a018-eab3a40fc2a1",
+      "status": "409",
+      "code": "ENTITY_ERROR.ATTRIBUTE.INVALID.UNMODIFIABLE",
+      "title": "The provided entity contains a field that can not be modified in the current state",
+      "detail": "The field (DESCRIPTION) can not be modified",
+      "source": {
+        "pointer": "/data/id"
+      }
+    }
+  ]
+}
