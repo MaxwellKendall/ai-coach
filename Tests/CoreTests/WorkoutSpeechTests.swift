@@ -50,11 +50,13 @@ struct WorkoutSpeechTests {
 
 struct WorkoutDraftSetCountTests {
     func draft() -> WorkoutDraft {
-        WorkoutDraft(session: "Push", rows: [
+        var draft = WorkoutDraft(session: "Push", plan: SessionPlan([]))
+        draft.rows = [
             SetRow(exercise: "bench", block: 0, round: 0, metric: "reps", value: 5, loadMetric: "load_lb", load: 185, done: true),
             SetRow(exercise: "bench", block: 0, round: 1, metric: "reps", value: 5, loadMetric: "load_lb", load: 185),
             SetRow(exercise: "row", block: 1, round: 0, metric: "reps", value: 10, loadMetric: "load_lb", load: 60),
-        ])
+        ]
+        return draft
     }
 
     @Test func addASetCopiesTheLastOneAtTheEndOfItsBlock() {
@@ -70,10 +72,12 @@ struct WorkoutDraftSetCountTests {
 
     @Test func dropASetRemovesTheLastOneStillToDo() {
         var draft = draft()
-        #expect(draft.dropSet(block: 0, exercise: "bench"))
+        let dropped = draft.dropSet(block: 0, exercise: "bench")
+        #expect(dropped)
         #expect(draft.rows.map(\.exercise) == ["bench", "row"])
         // Done sets are never dropped; nothing left to do means nothing changes.
-        #expect(!draft.dropSet(block: 0, exercise: "bench"))
+        let droppedAgain = draft.dropSet(block: 0, exercise: "bench")
+        #expect(!droppedAgain)
         #expect(draft.rows.count == 2)
     }
 }
